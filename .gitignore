@@ -1,0 +1,38 @@
+# Personal exports and all derived data stay local.
+/data/**
+!/data/raw/
+!/data/processed/
+!/data/raw/.gitkeep
+!/data/processed/.gitkeep
+
+# Keep working notebooks private: outputs and metadata can contain personal data.
+*.ipynb
+!/notebooks/colab_reel_pilot.ipynb
+.ipynb_checkpoints/
+
+# Exports accidentally placed outside data/.
+*.json
+*.zip
+*.csv
+*.parquet
+*.mp4
+*.mov
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.m4a
+*.mp3
+*.wav
+
+# Local credentials and environment files.
+.env
+.env.*
+!.env.example
+/.codex/config.toml
+.venv/
+venv/
+.aws/
+__pycache__/
+*.py[cod]
+.DS_Store

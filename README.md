@@ -1,0 +1,146 @@
+# ReelMind
+
+A personal Instagram Reel knowledge engine. The ChatGPT plugin imports saved-post JSON into a private, searchable catalog and organizes posts into personal collections. The local CLI also supports scanning exports and archiving a selected reel in Google Drive.
+
+## Open the dashboard
+
+Run `python3 main.py dashboard`, then open [ReelMind on your Mac](http://127.0.0.1:8765). It imports `data/raw/saved_posts.json` and `data/raw/saved_collections.json` when they are present. Use **Refresh exports** after dropping in a fresh copy. The dashboard shares the local Codex catalog and runs entirely on your Mac.
+
+**Curiosity.** is the home page. The bookshelf opens Archive, the monitor opens Observatory, and the desk opens Ideas. The bottom composer follows you and works within the current page. In Ideas, try `Save a note: …` or `Summarize my notes about AI agents`. Return to the room to switch sections. [Design notes](docs/DESIGN.md)
+
+The Observatory backend reads evidence from `data/processed/evidence/<shortcode>/analysis.json` and its companion frame by default. Set `REELMIND_ANALYSIS_DIR` when starting the server to point to a different private worker output folder, such as a mounted Colab `pilot-output` folder. The dashboard displays analysis when a worker has published it. A reel with no report is marked **Analysis needed**. Observatory prompt answers currently rank and show saved transcript and on-screen excerpts with sources and times.
+
+Try **Give me how I can learn AI agents**, **What did I save last month?**, or **Create a collection called Watch Later**. ReelMind extracts the topic from everyday questions and prioritizes tutorial cues for learning requests. Results are grounded in indexed captions, collection names, and post IDs. Select **Open in Instagram** to watch the original post or use the folder button to curate your results. The dashboard stores links and metadata and uses no model calls or media downloads.
+
+After a search, choose **Build a learning roadmap** or ask **Based on those reels, what should I learn first?** ReelMind keeps the current search and filters, then selects caption-backed steps with a practice task and an Instagram source for each step. The roadmap uses the saved captions as evidence.
+
+### Read your updated collections export from Google Drive
+
+If Drive creates a new dated folder each day, copy the **parent folder** path in Finder with **Option + Command + C**. Start the dashboard with that path.
+
+```sh
+REELMIND_EXPORTS_DIR="/path/to/folder containing the daily exports" python3 main.py dashboard
+```
+
+ReelMind looks for unpacked dated subfolders with a date like `2026-12-08` in the name. It reads `saved_posts.json` and `saved_collections.json` at the export root, in `saved/`, or in `your_instagram_activity/saved/`. Each unchanged export is skipped after its first successful import. New shortcodes and new collection memberships merge into the existing catalog. Only reels with new searchable data get reindexed. The dashboard checks on startup and during use, with at most one automatic folder check every 30 seconds. **Refresh exports** checks immediately. Daily folder mode takes precedence over the single-file setting in the dashboard.
+
+For a single file that stays at the same path, use this setup.
+
+1. In Finder, navigate to your daily `saved_collections.json` in Google Drive. Select the file and press **Option + Command + C** to copy its pathname. Drive for desktop can stream this file from the cloud. [Google Drive streaming](https://support.google.com/drive/answer/13401938)
+2. Restart the dashboard with the copied path inside the quotes.
+
+   ```sh
+   REELMIND_COLLECTIONS_FILE="/path/to/saved_collections.json" python3 main.py dashboard
+   ```
+
+ReelMind reads the linked file at startup and checks it when you open the dashboard, browse, or search. **Refresh exports** reloads it on demand. Keep the daily export at the same Drive path. The original exports stay untouched. Updates merge into the SQLite catalog, so deletions in the export do not remove saved history. If Drive is offline or the JSON is temporarily unreadable, the last valid catalog stays available.
+
+## Use ReelMind in Codex
+
+Use the local stdio server to run the same library tools in the Codex CLI or IDE extension. Codex launches ReelMind as a subprocess and sends tool calls directly. The local server reads the source exports when you ask it to import. You can pass the same `REELMIND_EXPORTS_DIR` or `REELMIND_COLLECTIONS_FILE` setting to that subprocess. It stores the resulting catalog under `data/processed/codex/`. ReelMind makes zero paid API calls, and model messages use your existing Codex plan.
+
+With `requirements-mcp.txt` installed in `.venv`, add this to the workspace's `.codex/config.toml`, substituting the absolute paths for your checkout. The CLI and IDE extension share these settings. Open the trusted ReelMind workspace in a new Codex chat after configuring it.
+
+```toml
+[mcp_servers.reelmind]
+command = "/path/to/reelMind/.venv/bin/python"
+args = ["/path/to/reelMind/main.py", "mcp"]
+```
+
+Try asking Codex “Use ReelMind to import my local saved posts and tell me only the totals” or “List my ReelMind collections and show their post counts.” Use `codex mcp get reelmind` from the project directory to confirm registration. [Codex MCP setup](https://developers.openai.com/codex/mcp)
+
+## Try the local MCP demo
+
+With the MCP dependencies installed, run this from the project folder.
+
+```sh
+.venv/bin/python main.py demo
+```
+
+The demo imports three sample posts, searches for Python, and creates a collection using the same MCP tools that ChatGPT calls. In a terminal you can continue with `collections`, `search robotics`, or `create Watch Later`. It uses a temporary catalog and synthetic exports, with all tool calls kept in the same process. `--interactive` enables the prompt when input is piped.
+
+## Connect the ChatGPT plugin
+
+The MCP server exposes import, list, search, and post lookup tools alongside `list_collections`, `create_collection`, `add_to_collection`, and `remove_from_collection`. Use Python 3.11 or later with SQLite FTS5. Install the MCP dependencies with `python -m pip install -r requirements-mcp.txt`.
+
+1. Set up an OAuth provider compatible with the [ChatGPT plugin authorization flow](https://developers.openai.com/plugins/build/auth). The provider must support authorization code with S256 PKCE and issue RS256 JWT access tokens. Configure the API audience to match the public MCP URL exactly. Include `reelmind:library` in the access token's space-delimited `scope` claim for authorized users. Use the issuer URL from the provider's metadata and the corresponding HTTPS JWKS URL.
+2. Run the server behind your HTTPS host or through a [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) if your workspace supports it. The host must forward `/mcp` and `/.well-known/oauth-protected-resource/mcp` to ReelMind.
+
+   ```sh
+   export REELMIND_MCP_URL=https://reelmind.example.com/mcp
+   export REELMIND_OAUTH_ISSUER=https://auth.example.com/
+   export REELMIND_JWKS_URL=https://auth.example.com/.well-known/jwks.json
+   python -m src.mcp_server
+   ```
+
+   The server listens on `127.0.0.1:8000` by default. On a hosted service, set `REELMIND_BIND_HOST=0.0.0.0` and use the platform's `PORT`. Point `REELMIND_CATALOG_DIR` at a private persistent volume for hosted use. The local default is `data/processed/mcp/`.
+3. In ChatGPT, use **Plugins → Add custom MCP server**. Select your HTTPS endpoint or tunnel and configure OAuth. Register the exact redirect URI shown by ChatGPT with your identity provider. See [Add custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+4. Attach `saved_posts.json`, `saved_collections.json`, or both, and ask ChatGPT to import them into ReelMind. Each file can be up to 25 MiB. Then try “List the saved posts in my Python collection” or “Show posts saved after 2025-01-01.”
+
+Imports merge by shortcode. Reuploading the same exports preserves the previous records and memberships. Search matches collection names and shortcodes. Date filters use UTC, with an inclusive start and an exclusive end. Results contain source links and up to 20 named collections per post, plus the membership count.
+
+Create and edit personal collections inside ReelMind. Imported collections keep their original memberships. To distinguish collections with the same name, use their IDs from `list_collections`. Removing a membership keeps the post available in the saved library.
+
+The server keeps a separate SQLite file per verified OAuth subject, stages raw uploads temporarily, and omits signed file URLs from logs. Attachment downloads accept `files.oaiusercontent.com` by default. If your ChatGPT connection provides a different verified OpenAI file hostname, allow it explicitly with the comma-separated `REELMIND_FILE_HOSTS` setting.
+
+Run the local suite with `python -m unittest discover -s tests` in the environment with the MCP dependencies installed. The tests exercise authenticated MCP calls and simulate the ChatGPT attachment transfer.
+
+## Scan your exports
+
+From the project directory, run this with Python 3.10 or later. The scanner uses the standard library.
+
+```sh
+python3 main.py scan
+```
+
+The command reads `data/raw/saved_posts.json` and `data/raw/saved_collections.json` when present. You can also pass one or more export paths explicitly.
+
+```sh
+python3 main.py scan path/to/export.json
+```
+
+The scanner detects the two export layouts by their fields. It accepts direct Instagram post URLs, strips tracking parameters, and combines repeated links using the case-sensitive shortcode. The first valid URL for a shortcode is kept. Every collection gets its own ID within the scan, so memberships are preserved when names repeat. The URL breakdown describes the link routes. The download command checks media type and availability.
+
+The terminal reports aggregate counts. The manifest in `data/processed/reel_manifest.json` contains private links, saved-post timestamps, and collection memberships. Each successful scan replaces the manifest. An unreadable or unsupported input leaves any existing manifest in place.
+
+## Explore and test
+
+After scanning, open `notebooks/01_data_ingestion.ipynb` in a Jupyter environment with Pandas installed to see the totals and URL route counts.
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+The tests use synthetic exports and media. Keep raw exports, the generated manifest, and working notebooks local. They are covered by `.gitignore`. The blank Colab pilot template is the exception. Check that `git rev-parse --show-toplevel` points to the intended repository before staging files.
+
+## Analyze one saved reel in Colab
+
+1. Pick a saved reel and place one video you are authorized to process under **My Drive → ReelMind → pilot-input**. The clip can be up to 3 minutes and 150 MiB.
+2. In [Colab](https://colab.research.google.com/), choose **File → Upload notebook** and open [the pilot notebook](notebooks/colab_reel_pilot.ipynb). Click **Connect** to start Colab's hosted runtime. Run **Connect Drive** and **Extract one frame**, then paste the Instagram reel link or shortcode when prompted.
+3. When the frame appears, run **Extract text**. Check `frame.jpg` and `analysis.json` under **ReelMind → pilot-output → your shortcode** in Drive. Compare the transcript and frame text with the reel.
+
+The notebook runs FFmpeg, Tesseract and faster-whisper on the Colab CPU. It uses a temporary copy for processing and saves the selected frame and report in Drive. The shortcode in the report identifies the catalog entry for a future import.
+
+## Archive one reel and fetch it back
+
+1. Ensure `ffmpeg` and `ffprobe` are on your `PATH`. On macOS with Homebrew, install them with `brew install ffmpeg` if needed.
+2. Create a local environment and install the pilot dependencies.
+
+   ```sh
+   python3 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install -r requirements.txt
+   ```
+
+3. Enable the Google Drive API in your Google Cloud project and create an OAuth client of type **Desktop app**. If your external app is in Testing, add your Google account as a test user. Save the client JSON as `data/private/google_client.json`. ReelMind keeps its sign-in token in the same ignored directory and requests access to the files it creates or is granted access to. [Google Drive Python quickstart](https://developers.google.com/workspace/drive/api/quickstart/python), [Drive OAuth scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+4. Pick a single post you are authorized to download from the export. Replace `YOUR_SHORTCODE` with the segment after `/reel/` or `/p/` in its URL.
+
+   ```sh
+   python main.py scan
+   python main.py download --shortcode YOUR_SHORTCODE
+   python main.py extract-audio --shortcode YOUR_SHORTCODE
+   ```
+
+The first download opens Google sign-in in your browser. ReelMind verifies the MP4 and its audio locally, uploads it to **ReelMind Archive** in Drive, and checks the size and checksum before deleting the local MP4. An interrupted upload can be retried with the same shortcode. ReelMind uses the Drive ID recorded in its local SQLite catalog under `data/processed/pilot/`. Audio extraction fetches the archived file by that ID, verifies its checksum, and saves an `.m4a` under `data/processed/pilot/audio/`.
+
+For the pilot, choose a single-video post with audio. If Instagram requires normal sign-in, `download` accepts `--cookies PATH` for a Netscape-format cookie file from your own session. Keep that file private, for example under `data/private/`. If Instagram reports rate limiting, wait before retrying. If Drive sign-in expires, move `data/private/google_token.json` aside locally and run the command again to sign in.
