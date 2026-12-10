@@ -45,6 +45,25 @@ CREATE TABLE IF NOT EXISTS idea_discoveries (
     title TEXT NOT NULL,
     sources TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reel_knowledge (
+    reel_id INTEGER PRIMARY KEY REFERENCES reels(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    transcript_text TEXT NOT NULL DEFAULT '',
+    ocr_text TEXT NOT NULL DEFAULT '',
+    frame_count INTEGER NOT NULL DEFAULT 0,
+    duration_s REAL,
+    drive_id TEXT,
+    error TEXT,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reel_segments (
+    id INTEGER PRIMARY KEY,
+    reel_id INTEGER NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
+    start_s REAL NOT NULL,
+    end_s REAL NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reel_segments_by_reel ON reel_segments (reel_id, start_s);
 CREATE INDEX IF NOT EXISTS collection_names ON collections (name_key);
 CREATE VIRTUAL TABLE IF NOT EXISTS reel_search USING fts5(terms);
 """
@@ -87,6 +106,7 @@ class Catalog:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             if create:
+                db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(SCHEMA)
             yield db
 
@@ -372,9 +392,12 @@ class Catalog:
             condition, params = "WHERE r.id = ?", (reel_id,)
         db.execute(f"""
             INSERT INTO reel_search (rowid, terms)
-            SELECT r.id, r.shortcode || ' ' || coalesce(t.caption, '') || ' ' || coalesce(group_concat(c.name, ' '), '')
+            SELECT r.id, r.shortcode || ' ' || coalesce(t.caption, '') || ' '
+                || coalesce(k.transcript_text, '') || ' ' || coalesce(k.ocr_text, '') || ' '
+                || coalesce(group_concat(c.name, ' '), '')
             FROM reels r
             LEFT JOIN reel_captions t ON t.reel_id = r.id
+            LEFT JOIN reel_knowledge k ON k.reel_id = r.id
             LEFT JOIN memberships m ON m.reel_id = r.id
             LEFT JOIN collections c ON c.id = m.collection_id
             {condition} GROUP BY r.id
@@ -399,3 +422,104 @@ class Catalog:
             "reel_id": row["shortcode"], "url": row["url"], "saved_timestamp": row["saved_timestamp"],
             "collections": names[row["id"]], "collection_count": counts[row["id"]],
         } for row in rows]
+
+    def save_knowledge(self, shortcode, *, status, transcript_text="", ocr_text="", segments=(),
+                       frame_count=0, duration_s=None, drive_id=None, error=None):
+        """Persist extracted video knowledge for a reel and refresh its FTS5 index."""
+        updated_at = int(datetime.now(timezone.utc).timestamp())
+        with self.connect(create=True) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id FROM reels WHERE shortcode = ?", (shortcode,)).fetchone()
+            if row is None:
+                raise CatalogError(f"Reel '{shortcode}' is not in the catalog.")
+            reel_id = row["id"]
+            db.execute("""
+                INSERT INTO reel_knowledge (
+                    reel_id, status, transcript_text, ocr_text, frame_count, duration_s, drive_id, error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (reel_id) DO UPDATE SET
+                    status = excluded.status,
+                    transcript_text = excluded.transcript_text,
+                    ocr_text = excluded.ocr_text,
+                    frame_count = excluded.frame_count,
+                    duration_s = excluded.duration_s,
+                    drive_id = coalesce(excluded.drive_id, reel_knowledge.drive_id),
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+            """, (reel_id, status, transcript_text, ocr_text, frame_count, duration_s, drive_id, error, updated_at))
+            if segments or status == "completed":
+                db.execute("DELETE FROM reel_segments WHERE reel_id = ?", (reel_id,))
+                if segments:
+                    db.executemany(
+                        "INSERT INTO reel_segments (reel_id, start_s, end_s, text) VALUES (?, ?, ?, ?)",
+                        [(reel_id, float(s["start_s"]), float(s["end_s"]), s["text"]) for s in segments],
+                    )
+            self.reindex(db, reel_id)
+
+    def get_knowledge(self, shortcodes):
+        """Return metadata, caption, extracted transcript, OCR text, and timestamped segments."""
+        if not self.path.is_file() or not shortcodes:
+            return []
+        codes = list(dict.fromkeys(shortcodes))[:20]
+        marks = ", ".join("?" for _ in codes)
+        with self.connect(create=True) as db:
+            db.execute("BEGIN")
+            rows = db.execute(f"""
+                SELECT r.*, t.caption, k.status, k.transcript_text, k.ocr_text,
+                       k.frame_count, k.duration_s, k.drive_id, k.error, k.updated_at
+                FROM reels r
+                LEFT JOIN reel_captions t ON t.reel_id = r.id
+                LEFT JOIN reel_knowledge k ON k.reel_id = r.id
+                WHERE r.shortcode IN ({marks})
+            """, codes).fetchall()
+            records = {item["reel_id"]: item for item in self.records(db, rows)}
+            by_id = {row["id"]: row for row in rows}
+            seg_map = {rid: [] for rid in by_id}
+            if by_id:
+                id_marks = ", ".join("?" for _ in by_id)
+                for seg in db.execute(f"""
+                    SELECT reel_id, start_s, end_s, text FROM reel_segments
+                    WHERE reel_id IN ({id_marks}) ORDER BY start_s, id
+                """, tuple(by_id)):
+                    seg_map[seg["reel_id"]].append({
+                        "start_s": seg["start_s"], "end_s": seg["end_s"], "text": seg["text"],
+                    })
+        results = []
+        for row in rows:
+            item = records[row["shortcode"]]
+            item["caption"] = row["caption"]
+            item["knowledge"] = {
+                "status": row["status"] or "pending",
+                "transcript_text": row["transcript_text"] or "",
+                "ocr_text": row["ocr_text"] or "",
+                "frame_count": row["frame_count"] or 0,
+                "duration_s": row["duration_s"],
+                "drive_id": row["drive_id"],
+                "error": row["error"],
+                "updated_at": row["updated_at"],
+                "segments": seg_map[row["id"]],
+            }
+            results.append(item)
+        return results
+
+    def list_pending_reels(self, *, collection=None, saved_after=None, saved_before=None,
+                           limit=10, include_failed=False):
+        """List reels needing video knowledge extraction, newest first."""
+        if not self.path.is_file():
+            return []
+        conditions, params = self.filters(None, collection, None, saved_after, saved_before)
+        if include_failed:
+            conditions.append("(k.status IS NULL OR k.status <> 'completed')")
+        else:
+            conditions.append("k.reel_id IS NULL")
+        where = " AND ".join(conditions)
+        with self.connect(create=True) as db:
+            db.execute("BEGIN")
+            rows = db.execute(f"""
+                SELECT r.* FROM reels r
+                LEFT JOIN reel_knowledge k ON k.reel_id = r.id
+                WHERE {where}
+                ORDER BY r.saved_timestamp DESC, r.id DESC
+                LIMIT ?
+            """, (*params, limit)).fetchall()
+            return self.records(db, rows)

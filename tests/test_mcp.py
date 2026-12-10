@@ -97,6 +97,7 @@ class MCPTests(unittest.TestCase):
         tools = self.rpc("tools/list", token=self.token()).json()["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
             "import_saved_reels", "list_saved_reels", "search_reels", "get_reel",
+            "get_reel_knowledge", "list_pending_reels",
             "list_collections", "create_collection", "add_to_collection", "remove_from_collection",
         })
         upload = next(tool for tool in tools if tool["name"] == "import_saved_reels")
