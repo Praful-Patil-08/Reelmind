@@ -1,12 +1,19 @@
 import json
 import tempfile
+import threading
+import time
 import unittest
 from datetime import date
+from email.parser import Parser
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.catalog import local_catalog
-from src.dashboard import Dashboard
+from src.dashboard import Dashboard, fix_mojibake, make_handler
+from src.extractor import write_evidence_report
+from src.media import MediaError
 from src.parser import scan_exports
 
 
@@ -29,6 +36,7 @@ class DashboardTests(unittest.TestCase):
         ]), encoding="utf-8")
         self.catalog = local_catalog(root / "index")
         self.dashboard = Dashboard(self.catalog, raw)
+        self.addCleanup(self.dashboard._analysis_pool.shutdown, wait=True)
         self.dashboard.import_exports()
 
     def test_search_uses_real_caption_and_saved_date(self):
@@ -224,3 +232,115 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.dashboard.ask("What should I learn first?")["kind"], "message")
         standalone = self.dashboard.ask("Give me a roadmap to learn AI agents")
         self.assertEqual(len(standalone["steps"]), 4)
+
+    def test_analyze_pipeline_runs_in_background_and_updates_evidence(self):
+        self.assertIsNone(self.dashboard.start_analysis("UnknownReel"))
+        self.assertEqual(self.dashboard.analysis_status("SampleA")["status"], "idle")
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_extract_one(catalog, post, *, evidence_dir, transcriber, cookies=None, on_stage=None, **_kwargs):
+            on_stage("downloading", "Downloading reel video…")
+            entered.set()
+            release.wait(timeout=2)
+            on_stage("transcribing", "Transcribing speech audio…")
+            segments = [{"start_s": 0.0, "end_s": 2.5, "text": "Agents call tools in a loop."}]
+            write_evidence_report(
+                evidence_dir, post["reel_id"], post["url"],
+                speech_status="complete", segments=segments,
+                ocr_status="complete", ocr_text="Agent loop",
+                duration_s=10.0, frame_count=1,
+            )
+            catalog.save_knowledge(
+                post["reel_id"], status="completed",
+                transcript_text="Agents call tools in a loop.",
+                ocr_text="Agent loop", segments=segments,
+                frame_count=1, duration_s=10.0,
+            )
+            return {"reel_id": post["reel_id"], "status": "completed"}
+
+        with patch("src.dashboard.extract_one", side_effect=fake_extract_one) as mock_extract:
+            started = self.dashboard.start_analysis("SampleA")
+            self.assertEqual(started["status"], "running")
+            self.assertTrue(entered.wait(timeout=2))
+
+            duplicate = self.dashboard.start_analysis("SampleA")
+            self.assertEqual(duplicate["status"], "running")
+            self.assertEqual(duplicate["stage"], "downloading")
+
+            release.set()
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                status = self.dashboard.analysis_status("SampleA")
+                if status["status"] != "running":
+                    break
+                time.sleep(0.02)
+
+            self.assertEqual(status["status"], "completed")
+            self.assertEqual(self.dashboard.evidence.report("SampleA")["state"], "ready")
+            self.assertEqual(mock_extract.call_count, 1)
+
+            already_ready = self.dashboard.start_analysis("SampleA")
+            self.assertEqual(already_ready["status"], "completed")
+            self.assertEqual(mock_extract.call_count, 1)
+
+    def test_analyze_endpoints_and_failure_reporting(self):
+        def failing_extract(*_args, **_kwargs):
+            raise MediaError("Instagram requires sign-in for this reel. Pass --cookies.")
+
+        handler_cls = make_handler(self.dashboard)
+
+        def call_handler(method, path, body=None):
+            raw_body = json.dumps(body).encode() if body is not None else b""
+            headers = {"Host": "127.0.0.1:8765"}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                headers["Content-Length"] = str(len(raw_body))
+            header_text = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+
+            handler = handler_cls.__new__(handler_cls)
+            handler.server = SimpleNamespace(server_port=8765)
+            handler.client_address = ("127.0.0.1", 12345)
+            handler.request_version = "HTTP/1.1"
+            handler.command = method
+            handler.path = path
+            handler.requestline = f"{method} {path} HTTP/1.1"
+            handler.headers = Parser().parsestr(header_text)
+            handler.rfile = BytesIO(raw_body)
+            handler.wfile = BytesIO()
+            handler._headers_buffer = []
+            if method == "POST":
+                handler.do_POST()
+            else:
+                handler.do_GET()
+            raw_response = handler.wfile.getvalue()
+            head, _, payload = raw_response.partition(b"\r\n\r\n")
+            status_code = int(head.splitlines()[0].split()[1])
+            return status_code, json.loads(payload)
+
+        with patch("src.dashboard.extract_one", side_effect=failing_extract):
+            code, payload = call_handler("POST", "/api/analyze", {"reel_id": "SampleA"})
+            self.assertEqual(code, 202)
+            self.assertEqual(payload["status"], "running")
+
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                code, status = call_handler("GET", "/api/analyze?reel_id=SampleA")
+                self.assertEqual(code, 200)
+                if status["status"] != "running":
+                    break
+                time.sleep(0.02)
+
+            self.assertEqual(status["status"], "failed")
+            self.assertIn("Instagram requires sign-in", status["error"])
+
+            code, evidence = call_handler("GET", "/api/evidence?reel_id=SampleA")
+            self.assertEqual(code, 200)
+            self.assertEqual(evidence["state"], "needed")
+            self.assertEqual(evidence["analysis"]["status"], "failed")
+
+    def test_fix_mojibake_cleans_instagram_utf8_artifacts(self):
+        self.assertEqual(fix_mojibake("Iâ€™ve found"), "I’ve found")
+        self.assertEqual(fix_mojibake("Comment â€œdesignâ€\x9d"), "Comment “design”")
+        self.assertEqual(fix_mojibake("Normal ASCII text"), "Normal ASCII text")
