@@ -92,6 +92,77 @@ def pilot_command(cli, args):
     return 0
 
 
+def extract_command(cli, args, collections_path=None, exports_dir=None, evidence_dir=None):
+    from datetime import datetime, timedelta, timezone
+
+    from src.catalog import Catalog, CatalogError
+    from src.extractor import extract_batch
+    from src.parser import default_exports, scan_exports
+    from src.pilot import private_directory
+
+    catalog = Catalog(MANIFEST.parent / "codex", "local", "codex")
+    if not catalog.path.is_file():
+        paths = default_exports(RAW, collections_path)
+        if paths:
+            manifest = scan_exports(paths, include_captions=True)
+            catalog.import_manifest(manifest)
+
+    if args.shortcode:
+        post = catalog.get(args.shortcode)
+        if post is None:
+            cli.error(f"Reel '{args.shortcode}' was not found in the local catalog.")
+        posts = [post]
+    else:
+        saved_after = None
+        if args.days is not None:
+            saved_after = (datetime.now(timezone.utc) - timedelta(days=args.days)).date().isoformat()
+        try:
+            posts = catalog.list_pending_reels(
+                collection=args.collection,
+                saved_after=saved_after,
+                limit=args.limit,
+                include_failed=args.include_failed,
+            )
+        except CatalogError as exc:
+            cli.error(str(exc))
+
+    if not posts:
+        print("No matching reels need extraction.")
+        return 0
+
+    drive = None
+    if args.drive:
+        try:
+            from src.drive import DriveError, connect_drive
+            drive = connect_drive(private_directory(RAW.parent / "private"))
+        except ImportError:
+            cli.error("Install requirements.txt to enable Google Drive archiving.")
+        except DriveError as exc:
+            cli.error(str(exc))
+
+    target_evidence = evidence_dir or (MANIFEST.parent / "evidence")
+    results = extract_batch(
+        catalog,
+        posts,
+        evidence_dir=target_evidence,
+        cookies=args.cookies,
+        drive=drive,
+        whisper_model=args.whisper_model,
+        max_frames=args.max_frames,
+    )
+    ok = sum(1 for item in results if item["status"] == "completed")
+    failed = len(results) - ok
+    print(f"Processed {len(results)} reel(s): {ok} completed, {failed} failed.")
+    for item in results:
+        if item["status"] == "completed":
+            print(f"  {item['reel_id']}: {item['frames']} frame(s), "
+                  f"{item['segments']} speech segment(s) [{item['speech_status']}], "
+                  f"OCR [{item['ocr_status']}]")
+        else:
+            print(f"  {item['reel_id']}: failed ({item['error']})")
+    return 0 if ok or not failed else 1
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description="ReelMind local tools and MCP preview")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -108,6 +179,17 @@ def main(argv=None):
     download.add_argument("--cookies", type=Path, help="optional local cookie file for your own Instagram session")
     extract = commands.add_parser("extract-audio", help="fetch one archived reel and save its audio locally")
     extract.add_argument("--shortcode", required=True, help="post shortcode already archived by ReelMind")
+
+    batch = commands.add_parser("extract", help="extract audio transcripts and keyframes from saved reels")
+    batch.add_argument("--shortcode", help="extract a single reel by shortcode")
+    batch.add_argument("--collection", help="filter pending reels by collection name")
+    batch.add_argument("--days", type=int, help="only process reels saved in the last N days")
+    batch.add_argument("--limit", type=int, default=10, help="maximum reels to process (default: 10)")
+    batch.add_argument("--cookies", type=Path, help="optional Netscape-format cookie file for Instagram")
+    batch.add_argument("--drive", action="store_true", help="also archive downloaded MP4s to Google Drive")
+    batch.add_argument("--whisper-model", default="base", help="faster-whisper model size (default: base)")
+    batch.add_argument("--max-frames", type=int, default=6, help="maximum keyframes per reel (default: 6)")
+    batch.add_argument("--include-failed", action="store_true", help="retry previously failed reels")
 
     args = cli.parse_args(argv)
     linked_collections = os.environ.get("REELMIND_COLLECTIONS_FILE")
@@ -135,6 +217,9 @@ def main(argv=None):
         make_local_server(RAW, MANIFEST.parent / "codex", collections_path=collections_path,
                           exports_dir=exports_dir).run(transport="stdio")
         return 0
+    if args.command == "extract":
+        return extract_command(cli, args, collections_path=collections_path,
+                               exports_dir=exports_dir, evidence_dir=evidence_dir)
     if args.command == "demo":
         try:
             from src.demo import run_demo
