@@ -1,5 +1,7 @@
-import { action, api, el, filterBar, heading, link, number, original, page, query, readSession, reelRow, row, status } from "./study-common.js";
-import { captureRetrieved, mountPrompt, scopedPrompt } from "./study-prompt.js";
+import { mountLivingWindow } from "./living-window.js";
+import { setAskContext } from "./study-ask.js";
+import { action, api, el, filterBar, heading, link, number, original, page, query, readSession, reelRow, row, setBackHandler, status } from "./study-common.js";
+import { captureRetrieved } from "./study-prompt.js";
 
 function archiveTabs(active) {
   const nav = el("nav", "subnav");
@@ -73,49 +75,318 @@ function postPages(target, filters, readFilter, collection) {
   };
 }
 
+const SHELF_SLOTS = [
+  {
+    x: "4.8%", y: "27.956989247311824%", w: "20.2%", h: "24.3%",
+    match: /shayari|poetry|quote|pickup|line|book|read/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#a18a6c" stroke-width="1"><rect x="26" y="19" width="20" height="68" rx="2" fill="#68513e"/><rect x="48" y="12" width="24" height="75" rx="2" fill="#88765b"/><rect x="75" y="25" width="15" height="62" rx="2" fill="#4e5d49"/><path d="M30 29h12m-12 47h12M52 23h16m-16 51h16M79 34h7" opacity=".6"/><g transform="rotate(-8 124 53)"><rect x="100" y="28" width="53" height="58" rx="2" fill="#bdab89"/><path d="M111 42h29m-29 8h22m-22 8h27m-27 8h18" stroke="#79664c"/><path d="M115 77q12-17 25-18" stroke="#876750" fill="none"/></g></g></svg>`,
+  },
+  {
+    x: "25.3%", y: "27.956989247311824%", w: "20.2%", h: "24.3%",
+    match: /\bds\b|dsa|code|coding|question|algo|java/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#849278" stroke-width="1"><rect x="21" y="25" width="18" height="62" rx="2" fill="#505f4c"/><rect x="41" y="14" width="21" height="73" rx="2" fill="#68765e"/><rect x="65" y="20" width="17" height="67" rx="2" fill="#444f41"/><path d="M25 34h10m10-10h13m11 6h9"/><rect x="101" y="23" width="65" height="60" rx="5" fill="#1d2922" stroke="#79886f"/><path d="M133 37v10m-17 9v-9h34v9m-34 9v6m34-6v6" fill="none"/><g fill="#adba99"><circle cx="133" cy="34" r="4"/><circle cx="116" cy="59" r="4"/><circle cx="150" cy="59" r="4"/><circle cx="116" cy="75" r="3"/><circle cx="150" cy="75" r="3"/></g><path d="M106 86h56" stroke="#9e9279" stroke-width="4"/></g></svg>`,
+  },
+  {
+    x: "45.7%", y: "27.956989247311824%", w: "20.2%", h: "24.3%",
+    match: /interview|career|job|prep|resume/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#9b8466" stroke-width="1"><rect x="22" y="37" width="69" height="50" rx="4" fill="#6a533c"/><path d="M42 37v-9h29v9M22 55q34 14 69 0" fill="none"/><rect x="52" y="55" width="10" height="9" rx="1" fill="#b9a17a"/><g transform="rotate(5 132 51)"><rect x="104" y="13" width="50" height="74" rx="2" fill="#b9a784"/><rect x="118" y="9" width="23" height="10" rx="2" fill="#5a5142"/><path d="M113 31h5v5h-5zm0 13h5v5h-5zm0 13h5v5h-5zM124 33h21m-21 13h17m-17 13h20m-32 13h30" stroke="#74654f" fill="none"/></g></g></svg>`,
+  },
+  {
+    x: "4.8%", y: "54.19354838709677%", w: "20.2%", h: "24.3%",
+    match: /system|arch|backend|network|infra/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#86958b" stroke-width="1"><rect x="26" y="43" width="54" height="44" rx="2" fill="#52635b"/><rect x="41" y="22" width="50" height="42" rx="2" fill="#6f7a6b"/><rect x="57" y="7" width="48" height="37" rx="2" fill="#929881"/><path d="M34 76h36M47 52h31M63 33h32" stroke="#aeb49c"/><rect x="120" y="14" width="42" height="17" rx="2" fill="#2d3a35"/><rect x="113" y="59" width="22" height="22" rx="2" fill="#374b43"/><rect x="148" y="59" width="22" height="22" rx="2" fill="#374b43"/><path d="M141 31v14m-17 14V45h35v14" fill="none"/></g></svg>`,
+  },
+  {
+    x: "25.3%", y: "54.19354838709677%", w: "20.2%", h: "24.3%",
+    match: /\bai\b|agent|llm|ml|tech/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#89937a" stroke-width="1"><rect x="20" y="26" width="15" height="61" rx="2" fill="#4d5d47"/><rect x="38" y="17" width="22" height="70" rx="2" fill="#717d61"/><rect x="64" y="32" width="13" height="55" rx="2" fill="#9a8f6d"/><rect x="101" y="20" width="60" height="60" rx="3" fill="#253027"/><rect x="116" y="35" width="30" height="30" rx="4" fill="#53644d"/><path d="M111 28v7m10-7v7m10-7v7m10-7v7m10-7v7M111 65v7m10-7v7m10-7v7m10-7v7m10-7v7M108 40h8m-8 10h8m-8 10h8m30-20h8m-8 10h8m-8 10h8"/><path d="m124 51 6 6 9-14" fill="none" stroke="#c1c9a9" stroke-width="2"/><path d="M106 86h50" stroke-width="4"/></g></svg>`,
+  },
+  {
+    x: "45.7%", y: "54.19354838709677%", w: "20.2%", h: "24.3%",
+    match: /personal|website|design|ui|photo|travel|life/i,
+    art: `<svg viewBox="0 0 190 92" aria-hidden="true"><g stroke="#a38b76" stroke-width="1"><g transform="rotate(-8 55 50)"><rect x="26" y="12" width="58" height="74" rx="2" fill="#b3a58c"/><rect x="32" y="18" width="46" height="49" fill="#41574f"/><circle cx="64" cy="30" r="8" fill="#cec4a1" stroke="none"/><path d="m32 58 17-21 13 15 16-14v29H32" fill="#6b7c66" stroke="none"/></g><rect x="101" y="42" width="66" height="42" rx="5" fill="#3d433a"/><rect x="109" y="35" width="21" height="9" rx="2" fill="#756c58"/><circle cx="137" cy="63" r="15" fill="#202a25"/><circle cx="137" cy="63" r="10" fill="#4f6257"/><circle cx="134" cy="59" r="3" fill="#b5c3a7" stroke="none"/></g></svg>`,
+  },
+];
+
+const ARCHIVE_ROOM_SVG = `<svg class="archive-scene" viewBox="0 0 1000 465" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"><defs>
+<radialGradient id="daylight-gradient"><stop id="spill-color" stop-color="#dbb488" stop-opacity=".12"/><stop offset="1" stop-color="#dbb488" stop-opacity="0"/></radialGradient><radialGradient id="ambient"><stop stop-color="#332b20" stop-opacity=".62"/><stop offset="1" stop-color="#030303" stop-opacity="0"/></radialGradient><radialGradient id="light"><stop stop-color="#d0a66c" stop-opacity=".22"/><stop offset="1" stop-color="#d0a66c" stop-opacity="0"/></radialGradient><linearGradient id="wood" x2="0" y2="1"><stop stop-color="#69543d"/><stop offset="1" stop-color="#3c2e23"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop id="sky-top" stop-color="#142025"/><stop id="sky-bottom" offset="1" stop-color="#344238"/></linearGradient><linearGradient id="beam" x2="0" y2="1"><stop stop-color="#d9b57f" stop-opacity=".18"/><stop offset="1" stop-color="#d9b57f" stop-opacity="0"/></linearGradient></defs>
+<ellipse cx="505" cy="250" rx="490" ry="225" fill="url(#ambient)" opacity=".27"/><ellipse cx="762" cy="267" rx="225" ry="197" fill="url(#light)" opacity=".45"/><ellipse id="daylight-spill" cx="828" cy="266" rx="150" ry="110" fill="url(#daylight-gradient)" opacity="0"/><path d="M33 400H967M27 419H973M17 441H983M150 400l-38 65m230-65-18 65m190-65v65m183-65 20 65m150-65 38 65" stroke="#2c261e" stroke-width="1"/><ellipse cx="653" cy="427" rx="284" ry="24" fill="#2d2a21" stroke="#493e2d"/><ellipse cx="653" cy="427" rx="263" ry="17" stroke="#66543a" opacity=".55"/>
+<g stroke="#6b5741" stroke-linejoin="round"><rect x="37" y="119" width="633" height="273" rx="3" fill="#34291e"/><rect x="46" y="129" width="615" height="239" rx="2" fill="#191713"/><rect x="43" y="112" width="624" height="12" rx="2" fill="#4b392b"/><path d="M48 123h613" stroke="#9b815d" opacity=".5"/><path d="M253 130v237m204-237v237" stroke="#4e3d2d" stroke-width="9"/><path d="M48 247h612" stroke="#4e3d2d" stroke-width="10"/><path d="M50 242h608M50 367h608" stroke="#8b7252"/><rect x="45" y="369" width="617" height="22" rx="1" fill="#4b392b"/><path d="M54 391v9m597-9v9" stroke-width="7"/><path d="M63 379h579" opacity=".35"/></g>
+<g stroke="#8e7b60" stroke-width="1" stroke-linejoin="round"><rect x="62" y="106" width="105" height="6" rx="1" fill="#6b775f"/><rect x="69" y="99" width="89" height="7" rx="1" fill="#a89574"/><rect x="80" y="93" width="77" height="6" rx="1" fill="#715940"/>
+<g transform="translate(220 88)" stroke-linecap="round" stroke-linejoin="round">
+ <ellipse cx="17" cy="21" rx="49" ry="3" fill="#211b15" stroke="none"/>
+ <g id="sleeping-cat"><path d="M-8 12Q-8-7 14-8Q37-10 42 5Q46 20 27 21L-1 21Z" fill="#ad906d" stroke="#c2a380"/>
+ <path d="M22-7q-7 5-5 10m13-7q-7 5-4 10" stroke="#80674e" fill="none" opacity=".75"/>
+ <path d="M-30 7l-2-20 13 8 13-9 3 17q5 12-10 17-17 3-21-7z" fill="#c3a27e" stroke="#d2b28d"/>
+ <path d="m-29-9 7 6-7 1m17-2 4-5 2 8" stroke="#95775d" fill="none"/>
+ <path d="M-29 6q3 4 7 0m8 0q3 4 7 0m-13 6 2 2 2-2" stroke="#554438" fill="none" stroke-width="1.2"/>
+ <path d="M37 12q-2 13-18 10h-14" stroke="#c5a682" stroke-width="6" fill="none"/>
+ <path d="M-28 18h10m11 1h8" stroke="#8a7055"/>
+ </g>
+</g>
+<g transform="translate(292 69)" stroke="#9d865e"><rect x="-16" y="5" width="32" height="33" rx="12" fill="#aa936a"/><path d="M-9 8q-9 14 0 27m9-28v29m9-28q9 14 0 27" fill="none" stroke="#705b41"/><path d="M-11 40h22" stroke="#544532" stroke-width="4"/><path d="M-6 0h12" stroke="#544532" stroke-width="3"/></g>
+<g transform="translate(341 65) rotate(-7 22 24)"><rect width="44" height="45" rx="5" fill="#6b705c"/><rect x="6" y="5" width="32" height="22" rx="2" fill="#202a21"/><path d="M11 16h22" stroke="#9ca987" opacity=".7"/><path d="M13 32v9m-5-4h10" stroke="#b4b69a" stroke-width="3"/><circle cx="32" cy="35" r="3" fill="#9d6e59"/></g>
+<rect x="431" y="68" width="18" height="43" rx="2" fill="#57634d"/><rect x="451" y="58" width="22" height="53" rx="2" fill="#9b8b6b"/><rect x="476" y="75" width="15" height="36" rx="2" fill="#6b5843"/><path d="M437 78h7m20-10h-8m23 16h8"/>
+<rect x="584" y="85" width="38" height="26" rx="3" fill="#534533"/><path d="M603 85q-30-25-23-42 23 9 23 42m0 0q-3-41 15-48 12 23-15 48m0 0q20-30 32-27-4 21-32 27" fill="#657657" stroke="#82906e"/><path d="M603 85V53" stroke="#9ca387"/></g>
+<g stroke="#6b5944" stroke-linejoin="round"><g id="time-window"><rect x="722" y="69" width="218" height="168" rx="3" fill="#32281e"/><rect id="window-sky" x="731" y="78" width="200" height="150" rx="2" fill="url(#sky)"/><g id="window-sun" opacity="0"><circle id="sun-halo" cx="893" cy="111" r="24" fill="#e5bf8c" opacity=".12" stroke="none"/><circle id="sun-disc" cx="893" cy="111" r="14" fill="#e5bf8c" stroke="none"/></g><g id="window-moon"><circle cx="893" cy="111" r="24" fill="#c2c4ab" opacity=".05" stroke="none"/><circle cx="893" cy="111" r="14" fill="#d8d7bd" stroke="none"/></g><g id="window-stars" fill="#c1c3a9" stroke="none"><circle cx="752" cy="99" r="1"/><circle cx="786" cy="111" r="1"/><circle cx="846" cy="93" r="1"/><circle cx="912" cy="148" r=".8"/></g><path id="window-hills-far" d="m731 196 36-44 23 20 36-43 33 38 20-15 52 35v41H731z" fill="#3b493d" stroke="none"/><path id="window-hills-near" d="m731 208 52-23 39 16 34-17 75 23v21H731z" fill="#202e26" stroke="none"/><path d="M831 78v150M731 153h200" stroke="#504b3d" stroke-width="4"/><rect x="715" y="237" width="232" height="7" rx="1" fill="#4b392b"/></g>
+<rect x="710" y="314" width="242" height="12" rx="2" fill="#4b392b"/><rect x="720" y="326" width="222" height="58" rx="2" fill="#362b20"/><rect x="730" y="333" width="99" height="42" rx="2" fill="#44372a"/><rect x="833" y="333" width="99" height="42" rx="2" fill="#44372a"/><path d="M765 344h27m76 0h27" stroke="#a18a68" stroke-width="3"/><path d="M724 384v16m214-16v16" stroke-width="5"/><rect x="714" y="295" width="234" height="20" rx="7" fill="#75735e" stroke="#94876c"/><path d="M728 296q-10-29 5-40l44 3q10 16 4 36z" fill="#4a6047" stroke="#7e8d6f"/><path d="m747 260 13 32" stroke="#7b896d" opacity=".6"/><path d="M800 308q7-21 17-14l42 2v44l-46 6z" fill="#5c6750" stroke="#79836a"/><path d="M820 306v34m8-34v32m8-32v30" stroke="#849075" opacity=".5"/>
+<g transform="translate(883 281) rotate(-4)"><path d="M-18 0q14-5 23 2 12-6 25-1l-1 13q-13-4-24 2-10-6-24-2z" fill="#bba787" stroke="#79694f"/><path d="M5 2v14m-19-10 13 1m-13 3 13 1m11-5 15-2m-15 6 15-2" stroke="#86765e" stroke-width=".7"/></g>
+</g>
+<g transform="translate(674 23) rotate(-5 35 45)"><rect x="0" y="0" width="62" height="91" rx="1" fill="#51412f" stroke="#7e684a"/><rect x="4" y="4" width="54" height="83" fill="#b3a07c"/><text x="31" y="18" text-anchor="middle" font-family="Georgia" font-style="italic" font-size="9" fill="#55432e">Weekend.</text><rect x="10" y="26" width="42" height="42" fill="#68786a"/><circle cx="39" cy="37" r="9" fill="#d0b589"/><path d="M10 61 25 40 35 52 43 43 52 54v14H10z" fill="#414e40"/><path d="M17 76h28m-20 5h13" stroke="#74634a" stroke-width=".8"/></g>
+<g id="window-lamp" stroke="#a48b65"><path d="M950 234v-64l-17-18" stroke-width="2.6"/><path d="M916 147q11-18 23 0l9 23h-41z" fill="#bba079"/><path id="window-lamp-beam" d="m907 170-24 65h80l-15-65z" fill="url(#beam)" stroke="none"/><ellipse cx="928" cy="170" rx="20" ry="2.3" fill="#e5cda0"/><path d="M940 234h20" stroke-width="4" stroke-linecap="round"/></g></svg>`;
+
 export function archive() {
-  const title = heading("", "Archive.", "Everything worth keeping.");
-  const totals = el("div", "inline-totals");
-  const message = status();
-  async function overview() {
-    const data = await api("/api/state");
-    totals.replaceChildren(...[["Saved posts", data.posts], ["Collections", data.collections],
-      ["Captions", data.captions]].map(([label, value]) => {
-      const item = el("div");
-      item.append(el("b", "", number(value)), el("span", "", label));
-      return item;
-    }));
-    if (data.import_problem) message.textContent = data.import_problem;
-  }
-  const reload = action("Refresh exports", async () => {
-    reload.disabled = true;
-    try {
-      const report = await api("/api/import", {});
-      message.textContent = `${number(report.new_posts)} new saved posts added.`;
-      await Promise.all([overview(), refresh()]);
-    } catch (error) { message.textContent = error.message; }
-    finally { reload.disabled = false; }
+  const shell = el("div", "archive-shell");
+  const intro = el("div", "archive-intro");
+  intro.append(el("h1", "", "Archive."), el("p", "", "A room for what you keep."));
+
+  const toolbar = el("div", "archive-toolbar");
+  const toolbarLabel = el("span", "muted", "Your collections");
+  const browseButton = el("button", "archive-text-btn", "Browse all collections ↗");
+  browseButton.type = "button";
+  toolbar.append(toolbarLabel, browseButton);
+
+  const roomSection = el("section");
+  const roomBox = el("div", "archive-room");
+  roomBox.innerHTML = ARCHIVE_ROOM_SVG;
+
+  const shelfButtons = SHELF_SLOTS.map((slot) => {
+    const button = el("button", "shelf-item");
+    button.type = "button";
+    button.style.setProperty("--x", slot.x);
+    button.style.setProperty("--y", slot.y);
+    button.style.setProperty("--w", slot.w);
+    button.style.setProperty("--h", slot.h);
+    button.innerHTML = slot.art;
+    const label = el("span", "shelf-label");
+    const nameEl = el("span", "", "—");
+    const countEl = el("small", "", "0");
+    label.append(nameEl, countEl);
+    button.append(label);
+    roomBox.append(button);
+    return { button, nameEl, countEl };
   });
-  title.append(reload);
-  const list = el("div");
-  list.setAttribute("aria-live", "polite");
-  let mode = "all";
-  let searchFilters = {};
-  const searchMessage = status();
-  const refresh = postPages(list, () => searchFilters, () => mode);
-  const filters = filterBar([["all", "All reels"], ["observed", "Observed"], ["unobserved", "Unobserved"], ["retrieved", "Retrieved"]],
-    (value) => { mode = value; searchFilters = {}; searchMessage.textContent = ""; refresh(); });
-  mountPrompt({ label: "Archive", placeholder: "Search your saved reels…", submit: async (prompt) => {
-    const result = await scopedPrompt("archive", prompt);
-    mode = "all";
-    for (const node of filters.children) node.setAttribute("aria-pressed", String(node === filters.firstElementChild));
-    searchFilters = result.filters;
-    searchMessage.textContent = result.summary;
-    await refresh(result);
-  } });
-  page.append(title, totals, message, archiveTabs("Saved posts"), filters, searchMessage, list);
-  overview().catch((error) => { message.textContent = error.message; });
-  refresh();
+
+  const mobileWindow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  mobileWindow.setAttribute("class", "mobile-window");
+  mobileWindow.setAttribute("viewBox", "710 62 255 185");
+  mobileWindow.setAttribute("aria-hidden", "true");
+  mobileWindow.innerHTML = '<use href="#time-window"/><use href="#window-lamp"/>';
+
+  const compact = el("div", "archive-compact", "Your archive · collections");
+  roomSection.append(roomBox, mobileWindow, compact);
+
+  const listSection = el("section", "archive-list-panel");
+  listSection.hidden = true;
+  const listTop = el("div", "archive-list-top");
+  const listHeading = el("h2", "", "Collections.");
+  const listControls = el("div", "archive-list-controls");
+  const searchInput = el("input", "archive-search");
+  searchInput.type = "search";
+  searchInput.placeholder = "Find a collection…";
+  searchInput.setAttribute("aria-label", "Find a collection");
+  const newColBtn = action("New collection", () => { createForm.hidden = false; newColInput.focus(); });
+  listControls.append(searchInput, newColBtn);
+  listTop.append(listHeading, listControls);
+
+  const createForm = el("form", "inline-form");
+  createForm.hidden = true;
+  const newColInput = searchField("Collection name", "Collection name");
+  newColInput.type = "text";
+  newColInput.required = true;
+  newColInput.maxLength = 120;
+  const createSubmit = action("Create");
+  createSubmit.type = "submit";
+  createForm.append(newColInput, createSubmit, action("Cancel", () => { createForm.hidden = true; newColBtn.focus(); }));
+  const listMessage = status();
+  const rowsTarget = el("div");
+  listSection.append(listTop, createForm, listMessage, rowsTarget);
+
+  const detailSection = el("section");
+  detailSection.hidden = true;
+  const detailHead = el("div", "archive-detail-head");
+  const detailTitle = el("h2");
+  const detailMeta = el("p", "archive-detail-meta");
+  detailHead.append(detailTitle, detailMeta);
+  const reelsTarget = el("div");
+  reelsTarget.setAttribute("aria-live", "polite");
+  detailSection.append(detailHead, reelsTarget);
+
+  shell.append(intro, toolbar, roomSection, listSection, detailSection);
+  page.append(shell);
+
+  let mode = "room";
+  const navStack = ["room"];
+  let activeCollection = null;
+  let allCollections = [];
+
+  setBackHandler(() => {
+    if (navStack.length > 1) {
+      navStack.pop();
+      const prev = navStack[navStack.length - 1];
+      showMode(prev);
+      if (prev === "list") renderList();
+      return true;
+    }
+    return false;
+  });
+
+  function syncAsk() {
+    if (mode === "detail" && activeCollection) {
+      setAskContext({
+        key: `collection:${activeCollection.collection_id}`,
+        label: activeCollection.name,
+        scope: "collection",
+        collectionId: activeCollection.collection_id,
+        placeholder: `Ask about ${activeCollection.name}…`,
+        suggestion: `What are the main ideas in ${activeCollection.name}?`,
+      });
+    } else {
+      setAskContext({
+        key: "archive",
+        label: "Saved archive",
+        scope: "archive",
+        placeholder: "Ask about your saved collections…",
+        suggestion: "Which collection has the most reels?",
+      });
+    }
+  }
+
+  function showMode(nextMode) {
+    mode = nextMode;
+    roomSection.hidden = nextMode !== "room";
+    listSection.hidden = nextMode !== "list";
+    detailSection.hidden = nextMode !== "detail";
+    toolbar.hidden = nextMode === "detail";
+    browseButton.textContent = nextMode === "list" ? "Return to room ↗" : "Browse all collections ↗";
+    if (nextMode !== "detail") activeCollection = null;
+    syncAsk();
+  }
+
+  function pushMode(nextMode) {
+    if (navStack[navStack.length - 1] !== nextMode) navStack.push(nextMode);
+    showMode(nextMode);
+  }
+
+  function openCollection(col) {
+    if (!col) return;
+    activeCollection = col;
+    pushMode("detail");
+    const cleanName = (col.name || "").trim();
+    detailTitle.textContent = `${cleanName}.`;
+    detailMeta.textContent = `${number(col.reel_count)} saved reels · ${col.origin}`;
+    const load = postPages(reelsTarget, () => ({ collection_id: col.collection_id }), () => "all", col.collection_id);
+    load();
+  }
+
+  function renderList() {
+    const term = searchInput.value.trim().toLocaleLowerCase();
+    const visible = allCollections.filter((col) => (col.name || "").toLocaleLowerCase().includes(term));
+    rowsTarget.replaceChildren();
+    for (const col of visible) {
+      const cleanName = (col.name || "").trim();
+      const btn = el("button", "archive-row");
+      btn.type = "button";
+      const mini = el("span", "archive-mini", "▱");
+      const info = el("span", "info");
+      info.append(el("strong", "", cleanName), el("small", "", `${number(col.reel_count)} reels · ${col.origin}`));
+      const arr = el("span", "arr", "↗");
+      btn.append(mini, info, arr);
+      btn.addEventListener("click", () => openCollection(col));
+      rowsTarget.append(btn);
+    }
+    if (!visible.length) {
+      rowsTarget.append(status(allCollections.length ? "No matching collections." : "No collections saved yet."));
+    }
+  }
+
+  function bindShelf() {
+    const sorted = [...allCollections]
+      .filter((col) => (col.name || "").trim().length > 1)
+      .sort((a, b) => (b.reel_count || 0) - (a.reel_count || 0));
+    const pool = sorted.length >= SHELF_SLOTS.length
+      ? sorted
+      : [...allCollections].sort((a, b) => (b.reel_count || 0) - (a.reel_count || 0));
+    const assigned = new Array(SHELF_SLOTS.length).fill(null);
+    const used = new Set();
+    SHELF_SLOTS.forEach((slot, index) => {
+      const match = pool.find((col) => !used.has(col.collection_id) && slot.match.test(col.name || ""));
+      if (match) {
+        assigned[index] = match;
+        used.add(match.collection_id);
+      }
+    });
+    SHELF_SLOTS.forEach((_, index) => {
+      if (!assigned[index]) {
+        const next = pool.find((col) => !used.has(col.collection_id));
+        if (next) {
+          assigned[index] = next;
+          used.add(next.collection_id);
+        }
+      }
+    });
+    shelfButtons.forEach((slot, index) => {
+      const col = assigned[index];
+      if (col) {
+        const cleanName = (col.name || "").trim();
+        slot.nameEl.textContent = cleanName;
+        slot.countEl.textContent = number(col.reel_count);
+        slot.button.disabled = false;
+        slot.button.setAttribute("aria-label", `Open ${cleanName}, ${number(col.reel_count)} reels`);
+        slot.button.onclick = () => openCollection(col);
+      } else {
+        slot.nameEl.textContent = "Empty";
+        slot.countEl.textContent = "0";
+        slot.button.disabled = true;
+        slot.button.setAttribute("aria-label", "Empty shelf compartment");
+        slot.button.onclick = null;
+      }
+    });
+  }
+
+  async function loadCollections() {
+    try {
+      allCollections = await collectionMetadata("all");
+      bindShelf();
+      if (mode === "list") renderList();
+    } catch (error) {
+      listMessage.textContent = error.message;
+    }
+  }
+
+  browseButton.addEventListener("click", () => {
+    if (mode === "list") {
+      navStack.length = 1;
+      navStack[0] = "room";
+      showMode("room");
+    } else {
+      pushMode("list");
+      renderList();
+    }
+  });
+  searchInput.addEventListener("input", renderList);
+
+  createForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const titleText = newColInput.value.trim();
+    if (!titleText) return;
+    createSubmit.disabled = true;
+    try {
+      const result = await api("/api/ask", { prompt: `Create a collection called "${titleText}"` });
+      listMessage.textContent = result.summary || `Collection ${titleText} ready.`;
+      newColInput.value = "";
+      createForm.hidden = true;
+      await loadCollections();
+    } catch (error) {
+      listMessage.textContent = error.message;
+    } finally {
+      createSubmit.disabled = false;
+    }
+  });
+
+  mountLivingWindow();
+  showMode("room");
+  loadCollections();
 }
 
 async function collectionMetadata(origin) {
@@ -187,11 +458,13 @@ export function collections() {
     } catch (error) { message.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  mountPrompt({ label: "Archive · Collections", placeholder: "Find a collection…", submit: (prompt) => {
-    term = prompt.replace(/^(?:find|search for|show me)(?: the)?\s+/i, "").trim().toLocaleLowerCase();
-    if (/^(?:all collections|list (?:my )?collections)$/.test(term)) term = "";
-    render();
-  } });
+  setAskContext({
+    key: "collections",
+    label: "Collections",
+    scope: "homepage",
+    placeholder: "Ask about your collections…",
+    suggestion: "Which collections have the most posts?",
+  });
   page.append(title, archiveTabs("Collections"), create, message, filters, list);
   load();
 }
@@ -202,15 +475,26 @@ export async function collection() {
   const results = el("div");
   let searchFilters = { collection_id: id };
   const refresh = postPages(results, () => searchFilters, () => "all", id);
-  mountPrompt({ label: "Archive · Collection", placeholder: "Find reels in this collection…", submit: async (prompt) => {
-    const result = await scopedPrompt("archive", prompt, { collection_id: Number(id) });
-    searchFilters = result.filters;
-    await refresh(result);
-  } });
-  page.append(link("← Collections", "/archive/collections", "back"), message);
+  setAskContext({
+    key: `collection-${id}`,
+    label: "Active collection",
+    scope: "archive",
+    collectionId: Number(id),
+    placeholder: "Ask about reels in this collection…",
+    suggestion: "What topics appear in this collection?",
+  });
+  page.append(message);
   try {
     const match = (await collectionMetadata("all")).find((item) => String(item.collection_id) === id);
     if (!match) throw new Error("This collection could not be found.");
+    setAskContext({
+      key: `collection-${id}`,
+      label: match.name || "Unnamed collection",
+      scope: "archive",
+      collectionId: Number(id),
+      placeholder: `Ask about “${match.name || "this collection"}”…`,
+      suggestion: "What topics appear in this collection?",
+    });
     message.remove();
     page.append(heading("", match.name || "Unnamed collection", number(match.reel_count) + " saved posts"), results);
     refresh();
@@ -222,22 +506,22 @@ export async function post() {
   const collectionId = query.get("collection");
   const parent = /^\d+$/.test(collectionId) ? "/archive/collection?" + new URLSearchParams({ id: collectionId }) : "/archive";
   const message = status("Loading saved post…");
-  const searchResults = el("section", "study-prompt-output");
-  searchResults.hidden = true;
-  mountPrompt({ label: "Archive", placeholder: "Find related saved reels…", submit: async (prompt) => {
-    const result = await scopedPrompt("archive", prompt);
-    captureRetrieved(result.items);
-    searchResults.replaceChildren(el("h2", "section-title", result.title), status(result.summary),
-      ...result.items.map((item) => reelRow(item, "")));
-    searchResults.hidden = false;
-  } });
-  page.append(link(collectionId ? "← Collection" : "← Archive", parent, "back"), message);
+  page.append(message);
   try {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error("Choose a saved post from Archive.");
     const result = await api("/api/posts?" + new URLSearchParams({ query: `https://www.instagram.com/reel/${id}/` }));
     const reel = result.items[0];
     if (!reel) throw new Error("This post could not be found in Archive.");
     message.remove();
+    setAskContext({
+      key: `reel-${reel.reel_id}`,
+      label: reel.caption ? reel.caption.slice(0, 48) : reel.reel_id,
+      scope: "observatory",
+      reelIds: [reel.reel_id],
+      items: [reel],
+      placeholder: "Ask about this reel…",
+      suggestion: "What are the key takeaways from this reel?",
+    });
     const caption = el("p", "excerpt", reel.caption || "The export did not include a caption.");
     const note = status();
     page.append(heading("", "Saved post.", reel.reel_id), caption);
@@ -248,7 +532,7 @@ export async function post() {
     }
     const external = original(reel.url);
     if (external) page.append(external);
-    page.append(el("h2", "section-title", "Personal collections"), note, searchResults);
+    page.append(el("h2", "section-title", "Personal collections"), note);
     const groups = await collectionMetadata("personal");
     if (!groups.length) {
       note.textContent = "Create a personal collection to organize this post.";

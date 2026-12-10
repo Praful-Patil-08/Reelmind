@@ -1,13 +1,17 @@
-import { action, api, el, heading, link, original, page, query, readSession, row, status, writeSession } from "./study-common.js";
-import { beginInquiry, captureRetrieved, mountPrompt } from "./study-prompt.js";
+import { setAskContext } from "./study-ask.js";
+import { action, api, el, heading, initBackButton, link, original, page, query, readSession, row, status, writeSession } from "./study-common.js";
+import { captureRetrieved } from "./study-prompt.js";
 
 async function searchProgress() {
   document.title = "Searching the archive | ReelMind";
   const pending = readSession("reelmind.pending-inquiry");
-  const composer = mountPrompt({ label: pending?.context ? "Search results" : "My archive",
-    placeholder: "Search your saved reels…", submit: (prompt) => beginInquiry(prompt),
-    progress: Boolean(pending?.prompt?.trim()) });
-  if (pending?.prompt) composer.fill(pending.prompt);
+  setAskContext({
+    key: "search",
+    label: pending?.context ? "Search results" : "Entire library",
+    scope: "homepage",
+    filters: pending?.context,
+    placeholder: "Ask about your saved reels…",
+  });
   const panel = el("div", "loading");
   const indicator = el("span", "loading-indicator");
   indicator.setAttribute("aria-hidden", "true");
@@ -27,16 +31,31 @@ async function searchProgress() {
   const controller = new AbortController();
   cancel.addEventListener("click", () => controller.abort());
   window.addEventListener("pagehide", () => controller.abort(), { once: true });
-  try {
+  initBackButton();
+try {
     const answer = await api("/api/ask", { prompt: pending.prompt, context: pending.context }, controller.signal);
-    if (answer.kind === "posts") captureRetrieved(answer.items, Boolean(pending.context));
+    if (answer.kind === "posts") {
+      captureRetrieved(answer.items, Boolean(pending.context));
+      writeSession("reelmind.observatory-query", {
+        prompt: pending.prompt,
+        title: answer.title,
+        summary: answer.summary,
+        filters: answer.filters || pending.context,
+        total: answer.total ?? answer.items?.length ?? 0,
+        next_offset: answer.next_offset ?? null,
+      });
+    }
     const inquiry = { prompt: pending.prompt, summary: answer.summary, created_at: Math.floor(Date.now() / 1000) };
     const history = readSession("reelmind.inquiries", []);
     writeSession("reelmind.inquiries", [inquiry, ...history].slice(0, 20));
     if (!writeSession("reelmind.answer", { prompt: pending.prompt, answer, context: answer.filters || pending.context })) {
       throw new Error("This browser could not retain the result for the next page.");
     }
-    location.replace("/search");
+    if (answer.kind === "posts" && answer.items?.length) {
+      location.replace("/observatory");
+    } else {
+      location.replace("/search");
+    }
   } catch (error) {
     if (error.name === "AbortError") return;
     indicator.hidden = true;
@@ -69,15 +88,20 @@ function sourceRows(list, sources) {
 
 async function searchResult() {
   const result = readSession("reelmind.answer");
-  mountPrompt({ label: result?.context ? "Search results" : "My archive",
-    placeholder: result?.context ? "Ask a follow-up about these results…" : "Search your saved reels…",
-    submit: (prompt) => beginInquiry(prompt, result?.context) });
+  setAskContext({
+    key: "search",
+    label: result?.context ? "Search results" : "Entire library",
+    scope: "homepage",
+    filters: result?.context,
+    placeholder: result?.context ? "Ask a follow-up about these results…" : "Ask about your saved reels…",
+    suggestion: result?.context ? "Build a learning roadmap from these reels" : "What did I save about AI agents?",
+  });
   if (!result) {
-    page.append(heading("", "A new inquiry.", "Use the composer in Curiosity to search your archive."));
+    page.append(heading("", "Search.", "Start from Curiosity or open Ask Me to explore your archive."));
     return;
   }
   const { answer, prompt } = result;
-  page.append(heading("A new inquiry", answer.title, prompt), el("p", "excerpt", answer.summary));
+  page.append(heading("", answer.title, prompt), el("p", "excerpt", answer.summary));
   const sources = [];
   if (answer.kind === "posts" && answer.items.length) {
     page.append(el("h2", "section-title", "Source evidence."));
@@ -89,7 +113,8 @@ async function searchResult() {
     const more = action("Load more sources", async () => {
       more.disabled = true;
       const note = status();
-      try {
+      initBackButton();
+try {
         const params = new URLSearchParams({ ...answer.filters, offset });
         const next = await api("/api/posts?" + params);
         sourceRows(list, next.items);
@@ -136,6 +161,7 @@ const routes = {
   "/observatory": ["./study-evidence.js", "observatory"],
   "/ideas": ["./study-evidence.js", "ideas"],
 };
+initBackButton();
 try {
   if (location.pathname === "/workspace") {
     location.replace(query.get("view") === "collections" ? "/archive/collections" : "/archive");

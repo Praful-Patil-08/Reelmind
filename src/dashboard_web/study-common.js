@@ -105,3 +105,30 @@ export function stamp(seconds) {
   const whole = Math.floor(seconds);
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
+
+let activeBackHandler = null;
+
+export function setBackHandler(fn) {
+  activeBackHandler = typeof fn === "function" ? fn : null;
+}
+
+export function initBackButton() {
+  const backLink = document.querySelector("#study-page > .back");
+  if (!backLink) return null;
+  backLink.textContent = "← Back";
+  backLink.addEventListener("click", (event) => {
+    if (activeBackHandler && activeBackHandler(event) === true) {
+      event.preventDefault();
+      return;
+    }
+    try {
+      if (document.referrer && new URL(document.referrer).origin === location.origin && history.length > 1) {
+        event.preventDefault();
+        history.back();
+      }
+    } catch {
+      // Fall back to href="/" on invalid referrer URLs.
+    }
+  });
+  return backLink;
+}

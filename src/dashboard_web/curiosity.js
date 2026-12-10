@@ -1,4 +1,6 @@
+import { setAskContext } from "./study-ask.js";
 import { beginInquiry, mountPrompt } from "./study-prompt.js";
+import { mountLivingWindow } from "./living-window.js";
 
 const byId = (id) => document.getElementById(id);
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -127,4 +129,23 @@ function setupWallpaper() {
 }
 
 mountPrompt({ label: "My archive", placeholder: "What's on your mind?", submit: (prompt) => beginInquiry(prompt) });
+setAskContext({
+  key: "homepage",
+  label: "Entire library",
+  scope: "homepage",
+  placeholder: "Ask about your saved reels…",
+  suggestion: "What did I save about AI agents?",
+});
 setupWallpaper();
+mountLivingWindow({
+  skyTopId: "home-sky-top",
+  skyBottomId: "home-sky-bottom",
+  farHillsId: "home-window-hills-far",
+  nearHillsId: "home-window-hills-near",
+  sunGroupId: "home-window-sun",
+  sunDiscId: "home-sun-disc",
+  sunHaloId: "home-sun-halo",
+  moonGroupId: "home-window-moon",
+  starsGroupId: "home-window-stars",
+  sunBounds: { xMin: 78, xMax: 228, yMin: 20, yMax: 115 },
+});
