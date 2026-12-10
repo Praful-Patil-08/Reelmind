@@ -10,7 +10,7 @@ export function beginInquiry(prompt, context) {
 export function captureRetrieved(items, append = false) {
   const prior = append ? readSession("reelmind.retrieved", []) : [];
   const unique = new Map([...prior, ...items].map((item) => [item.reel_id, item]));
-  writeSession("reelmind.retrieved", [...unique.values()].slice(0, 60));
+  writeSession("reelmind.retrieved", [...unique.values()].slice(0, 240));
 }
 
 export function mountPrompt({ label, placeholder, submit, progress = false }) {
