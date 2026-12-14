@@ -1,5 +1,6 @@
-import { setAskContext } from "./study-ask.js";
-import { beginInquiry, mountPrompt } from "./study-prompt.js";
+import { renderAnswer } from "./study-ask.js";
+import { api, el, writeSession } from "./study-common.js";
+import { beginInquiry, captureRetrieved, mountPrompt } from "./study-prompt.js";
 import { mountLivingWindow } from "./living-window.js";
 
 const byId = (id) => document.getElementById(id);
@@ -64,7 +65,10 @@ function setupWallpaper() {
     const nextUrl = encoded ? URL.createObjectURL(wallpaperBlob(encoded)) : null;
     if (nextUrl) image.setAttribute("href", nextUrl);
     else image.removeAttribute("href");
+    byId("originalWallpaper")?.style.setProperty("display", nextUrl ? "none" : "");
     room.classList.toggle("has-wallpaper", Boolean(nextUrl));
+    const glowColor = nextUrl ? "#9e9c86" : "#8b9f75";
+    document.querySelectorAll("#monitorGlow stop").forEach((stop) => stop.setAttribute("stop-color", glowColor));
     if (wallpaperUrl) URL.revokeObjectURL(wallpaperUrl);
     wallpaperUrl = nextUrl;
   }
@@ -128,14 +132,276 @@ function setupWallpaper() {
   }
 }
 
-mountPrompt({ label: "My archive", placeholder: "What's on your mind?", submit: (prompt) => beginInquiry(prompt) });
-setAskContext({
-  key: "homepage",
-  label: "Entire library",
-  scope: "homepage",
-  placeholder: "Ask about your saved reels…",
-  suggestion: "What did I save about AI agents?",
-});
+function setupHomeSearchAndChat() {
+  const CHATS_KEY = "curiosity.homeChats.v1";
+  const promptRoot = byId("study-prompt");
+  const chatBox = el("section", "home-chat");
+  chatBox.setAttribute("aria-label", "Ask Me conversation");
+  chatBox.hidden = true;
+
+  const chatHead = el("div", "home-chat-head");
+  const headText = el("div");
+  headText.append(el("strong", "", "Ask Me."), el("small", "", "Archive, Observatory & Ideas"));
+  const headActions = el("div", "home-chat-actions");
+  const newChatBtn = el("button", "home-chat-new", "+ New");
+  newChatBtn.type = "button";
+  newChatBtn.setAttribute("aria-label", "Start a new chat");
+  const closeBtn = el("button", "home-chat-close", "−");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Minimize chat");
+  headActions.append(newChatBtn, closeBtn);
+  chatHead.append(headText, headActions);
+
+  const messagesEl = el("div", "home-chat-messages");
+  messagesEl.setAttribute("aria-live", "polite");
+  chatBox.append(chatHead, messagesEl);
+
+  const popover = el("div", "home-chats-popover");
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", "Recent chats");
+  popover.hidden = true;
+
+  let savedChats = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CHATS_KEY) || "[]");
+    if (Array.isArray(parsed)) savedChats = parsed.filter((c) => c && Array.isArray(c.messages));
+  } catch {
+    savedChats = [];
+  }
+  const persistChats = () => {
+    try { localStorage.setItem(CHATS_KEY, JSON.stringify(savedChats.slice(0, 40))); } catch {}
+  };
+
+  let activeThread = null;
+  let isOpen = false;
+  let showAllChats = false;
+  let chatsBtn = null;
+
+  function setOpen(open) {
+    isOpen = open;
+    chatBox.hidden = !open;
+    document.body.classList.toggle("home-chat-open", open);
+    if (open) popover.hidden = true;
+    if (open && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      chatBox.animate(
+        [
+          { opacity: 0, transform: "translateY(18px) scale(.985)" },
+          { opacity: 1, transform: "none" },
+        ],
+        { duration: 280, easing: "cubic-bezier(.22,.75,.22,1)", fill: "both" },
+      );
+    }
+    if (open) messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  closeBtn.addEventListener("click", () => setOpen(false));
+  newChatBtn.addEventListener("click", () => {
+    activeThread = null;
+    messagesEl.replaceChildren();
+    setOpen(false);
+    promptRoot.querySelector("#study-prompt-input")?.focus();
+  });
+
+  function looksLikeRetrieval(text) {
+    if (/^(?:find|search|show|retrieve|open|list|get|which)\b/i.test(text)) return true;
+    if (/^(?:what did i save|what (?:reel|post|video)\b)/i.test(text)) return true;
+    const chatRequest = /\b(?:roadmap|learning plan)\b/i.test(text) ||
+      /^(?:hi|hello|hey|what|how|why|who|when|where|explain|summarize|create|make|build|tell|can|could|would|do|does|is|are)\b/i.test(text);
+    return !chatRequest;
+  }
+
+  function appendBubble(role, content, sources = [], evidence) {
+    const row = el("div", `home-chat-bubble ${role}`);
+    if (role === "user") {
+      row.textContent = content;
+    } else {
+      const body = el("div", "home-chat-md");
+      renderAnswer(body, content, evidence);
+      row.append(body);
+      if (sources.length) {
+        const obsBtn = el("button", "home-chat-obs", `Open ${sources.length} reel${sources.length === 1 ? "" : "s"} in Observatory ↗`);
+        obsBtn.type = "button";
+        obsBtn.addEventListener("click", () => {
+          captureRetrieved(sources, false);
+          writeSession("reelmind.observatory-query", {
+            prompt: activeThread?.messages?.[activeThread.messages.length - 1]?.q || "",
+            summary: `Retrieved ${sources.length} reel${sources.length === 1 ? "" : "s"} from your archive.`,
+            total: sources.length,
+            next_offset: null,
+          });
+          location.assign("/observatory");
+        });
+        row.append(obsBtn);
+      }
+    }
+    messagesEl.append(row);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return row;
+  }
+
+  function openThread(thread) {
+    activeThread = thread;
+    messagesEl.replaceChildren();
+    for (const turn of thread.messages) {
+      appendBubble("user", turn.q);
+      appendBubble("ai", turn.a, turn.sources || [], turn);
+    }
+    popover.hidden = true;
+    setOpen(true);
+  }
+
+  function renderChatsPopover() {
+    popover.replaceChildren();
+    popover.classList.toggle("scrollable", showAllChats && savedChats.length > 5);
+    const header = el("div", "home-chats-head");
+    header.append(el("strong", "", "Recent chats"), el("small", "", `${savedChats.length} saved`));
+    popover.append(header);
+
+    if (!savedChats.length) {
+      popover.append(el("p", "home-chats-empty", "No saved chats yet. Ask a question to start one."));
+      return;
+    }
+
+    const list = el("div", "home-chats-list");
+    const visible = showAllChats ? savedChats : savedChats.slice(0, 5);
+    for (const thread of visible) {
+      const item = el("button", "home-chats-item");
+      item.type = "button";
+      if (activeThread?.id === thread.id) item.classList.add("active");
+      const title = el("strong", "", thread.title || "Untitled chat");
+      const meta = el("small", "", `${thread.messages.length} msg${thread.messages.length === 1 ? "" : "s"}`);
+      item.append(title, meta);
+      item.addEventListener("click", () => openThread(thread));
+      list.append(item);
+    }
+    popover.append(list);
+
+    if (savedChats.length > 5 && !showAllChats) {
+      const moreBtn = el("button", "home-chats-more", `More (${savedChats.length - 5} more)`);
+      moreBtn.type = "button";
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showAllChats = true;
+        renderChatsPopover();
+      });
+      popover.append(moreBtn);
+    }
+  }
+
+  function saveTurn(q, a, sources = [], { claims, excerpts } = {}) {
+    if (!activeThread) {
+      activeThread = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: q.slice(0, 64),
+        updatedAt: Date.now(),
+        messages: [],
+      };
+    }
+    activeThread.messages.push({ q, a, claims, excerpts, sources: sources.slice(0, 12) });
+    activeThread.updatedAt = Date.now();
+    savedChats = [activeThread, ...savedChats.filter((c) => c.id !== activeThread.id)];
+    persistChats();
+  }
+
+  async function submitHomePrompt(prompt) {
+    if (!isOpen && looksLikeRetrieval(prompt)) {
+      beginInquiry(prompt);
+      return;
+    }
+
+    if (!isOpen) setOpen(true);
+    popover.hidden = true;
+    appendBubble("user", prompt);
+    const pending = el("div", "home-chat-bubble ai pending");
+    pending.innerHTML = '<span class="pulse"></span><span>Thinking across your archive…</span>';
+    messagesEl.append(pending);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    try {
+      const history = (activeThread?.messages || []).slice(-6).map((m) => ({ q: m.q, a: m.a.slice(0, 1200) }));
+      const response = await api("/api/agent", {
+        prompt,
+        scope: "homepage",
+        history,
+      });
+      pending.remove();
+
+      if (response.mode === "agent") {
+        saveTurn(prompt, response.answer, response.sources || [], response);
+        appendBubble("ai", response.answer, response.sources || [], response);
+      } else {
+        const result = response.result || {};
+        if (result.kind === "posts" && result.items?.length) {
+          captureRetrieved(result.items, false);
+          writeSession("reelmind.observatory-query", {
+            prompt,
+            title: result.title,
+            summary: result.summary,
+            filters: result.filters,
+            total: result.total ?? result.items.length,
+            next_offset: result.next_offset ?? null,
+          });
+          if (!activeThread) {
+            location.assign("/observatory");
+            return;
+          }
+          const summary = result.summary || `Found ${result.items.length} matching reels.`;
+          saveTurn(prompt, summary, result.items);
+          appendBubble("ai", summary, result.items);
+        } else {
+          const text = result.summary || "No matching details found yet.";
+          saveTurn(prompt, text);
+          appendBubble("ai", text);
+        }
+      }
+    } catch (error) {
+      pending.remove();
+      appendBubble("ai", error.message || "Could not reach Ask Me right now.");
+    }
+  }
+
+  mountPrompt({
+    label: "My archive",
+    placeholder: "Search for a reel, topic, or a phrase you remember…",
+    submit: submitHomePrompt,
+  });
+
+  const merged = el("div", "home-merged");
+  const formEl = promptRoot.querySelector("#study-search");
+  if (formEl) {
+    merged.append(chatBox, formEl);
+    promptRoot.prepend(popover, merged);
+  } else {
+    promptRoot.prepend(popover, chatBox);
+  }
+  const bottomBar = promptRoot.querySelector(".composer .bottom");
+  if (bottomBar) {
+    chatsBtn = el("button", "home-chat-toggle", "Chats");
+    chatsBtn.type = "button";
+    chatsBtn.setAttribute("aria-label", "Open saved chats");
+    chatsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = popover.hidden;
+      if (willOpen) {
+        showAllChats = false;
+        renderChatsPopover();
+      }
+      popover.hidden = !willOpen;
+    });
+    bottomBar.insertBefore(chatsBtn, bottomBar.querySelector(".send"));
+  }
+
+  document.addEventListener("pointerdown", (e) => {
+    if (!popover.hidden && !popover.contains(e.target) && e.target !== chatsBtn) {
+      popover.hidden = true;
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !popover.hidden) popover.hidden = true;
+  });
+}
+
+setupHomeSearchAndChat();
 setupWallpaper();
 mountLivingWindow({
   skyTopId: "home-sky-top",
@@ -147,5 +413,31 @@ mountLivingWindow({
   sunHaloId: "home-sun-halo",
   moonGroupId: "home-window-moon",
   starsGroupId: "home-window-stars",
+  lampGlowId: "home-lamp-glow",
+  lampBeamId: "home-lamp-beam",
+  lampBulbId: "home-lamp-bulb",
+  lampBulbLit: "#f4d6a2",
   sunBounds: { xMin: 78, xMax: 228, yMin: 20, yMax: 115 },
+  onApply: (p, lampLevel, lampOff, lampLit, blendFn) => {
+    const day = 1 - p.stars;
+    const setAttr = (id, k, v) => byId(id)?.setAttribute(k, String(v));
+    setAttr("p-far", "fill", p.far);
+    setAttr("p-near", "fill", p.near);
+    setAttr("p-stars", "opacity", p.stars);
+    setAttr("p-sun", "fill", p.disc);
+    setAttr("p-sun", "cx", 49 + day * 51);
+    setAttr("p-sun", "cy", 42 + day * 10);
+    setAttr("p-daylight", "opacity", p.spill);
+    setAttr("p-lamp-glow", "opacity", lampLevel);
+    setAttr("p-bulb", "fill", blendFn(lampOff, lampLit, lampLevel));
+  },
 });
+
+{
+  byId("phone-personalize")?.addEventListener("click", () => byId("wallpaperToggle")?.click());
+  const markObs = () => {
+    try { sessionStorage.setItem("reelmind.enter-observatory", "1"); } catch {}
+  };
+  document.querySelector(".hotspot.observatory")?.addEventListener("click", markObs);
+  document.querySelector(".portrait-target.pt-observe")?.addEventListener("click", markObs);
+}

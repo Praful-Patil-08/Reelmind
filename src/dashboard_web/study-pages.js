@@ -35,7 +35,7 @@ async function searchProgress() {
 try {
     const answer = await api("/api/ask", { prompt: pending.prompt, context: pending.context }, controller.signal);
     if (answer.kind === "posts") {
-      captureRetrieved(answer.items, Boolean(pending.context));
+      captureRetrieved(answer.items);
       writeSession("reelmind.observatory-query", {
         prompt: pending.prompt,
         title: answer.title,
@@ -74,7 +74,7 @@ function sourceRows(list, sources) {
     if (external) detail.append(external);
     const reveal = row({
       title: reel.caption || "Instagram post",
-      detail: reel.match_reason || reel.collections?.join(" · ") || reel.reel_id,
+      detail: reel.collections?.join(" · ") || "",
       indicator: "View source",
       onSelect: () => {
         detail.hidden = !detail.hidden;
@@ -159,7 +159,7 @@ const routes = {
   "/archive/collection": ["./study-archive.js", "collection"],
   "/archive/post": ["./study-archive.js", "post"],
   "/observatory": ["./study-evidence.js", "observatory"],
-  "/ideas": ["./study-evidence.js", "ideas"],
+  "/ideas": ["./study-ideas.js", "ideas"],
 };
 initBackButton();
 try {

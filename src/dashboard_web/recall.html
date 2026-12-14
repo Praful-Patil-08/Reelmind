@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Recall · ReelMind</title>
+  <link rel="stylesheet" href="/assets/recall.css">
+  <script type="module" src="/assets/recall.js"></script>
+</head>
+<body>
+  <header><a>ReelMind</a><span>Recall · Synthetic demo</span></header>
+  <main>
+    <h1>What do you <em>remember?</em></h1>
+    <form id="recall-demo-form">
+      <input aria-label="Search saved knowledge" maxlength="512" required autocomplete="off"
+             placeholder="A phrase, a concept, a half-remembered story…">
+      <button type="submit">Recall ↗</button>
+    </form>
+    <div id="suggestions" class="bar"></div>
+    <div id="recall-results"></div>
+  </main>
+</body>
+</html>

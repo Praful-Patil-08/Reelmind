@@ -44,11 +44,11 @@ function fallbackPoster(reel, index = 0) {
 
 function attachPoster(img, reel, index, onMissing) {
   const fallback = fallbackPoster(reel, index);
-  img.src = "/api/evidence/frame?" + new URLSearchParams({ reel_id: reel.reel_id });
   img.addEventListener("error", () => {
     if (img.src !== fallback) img.src = fallback;
     if (typeof onMissing === "function") onMissing();
   }, { once: true });
+  img.src = "/api/evidence/frame?" + new URLSearchParams({ reel_id: reel.reel_id });
 }
 
 export function keepDiscovery(title, body, sources, output) {
@@ -66,89 +66,6 @@ export function keepDiscovery(title, body, sources, output) {
     }
   }, "btn");
   return keep;
-}
-
-export function ideas() {
-  const form = el("form");
-  form.id = "remark-form";
-  const field = el("textarea");
-  field.id = "remark";
-  field.setAttribute("aria-label", "Personal remark");
-  field.placeholder = "What stayed with you today?";
-  field.required = true;
-  field.maxLength = 2000;
-  const save = action("Keep remark");
-  save.type = "submit";
-  save.disabled = true;
-  form.append(field, save);
-  const message = status();
-  const journal = el("section");
-  journal.setAttribute("aria-label", "Journal entries");
-  journal.setAttribute("aria-live", "polite");
-  let filter = "all";
-  let saved = [];
-  const inquiries = readSession("reelmind.inquiries", []).map((item) => ({
-    title: item.prompt, body: item.summary, created_at: item.created_at, inquiry: true, sources: [],
-  }));
-
-  function render() {
-    const typed = [...saved, ...inquiries]
-      .sort((a, b) => b.created_at - a.created_at)
-      .filter((item) => filter === "all" || (item.inquiry ? "inquiry" : item.title ? "discovery" : "remark") === filter);
-    journal.replaceChildren(...typed.map((item) => {
-      const card = el("article", "journal");
-      if (item.id) card.id = "idea-" + item.id;
-      const date = new Date(item.created_at * 1000);
-      const timeNode = el("time", "", new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date));
-      timeNode.dateTime = date.toISOString();
-      const category = item.inquiry ? "Inquiry in this tab" : item.title ? "Saved discovery" : "Personal remark";
-      card.append(el("div", "eyebrow", category), timeNode);
-      if (item.title) card.append(el("h3", "", item.title));
-      card.append(el("p", "", item.body));
-      for (const href of item.sources) { const source = original(href); if (source) card.append(source); }
-      return card;
-    }));
-    if (!typed.length) journal.append(status("No entries in this view yet."));
-  }
-
-  const filters = filterBar(
-    [["all", "All"], ["inquiry", "Inquiries"], ["remark", "Remarks"], ["discovery", "Saved discoveries"]],
-    (value) => { filter = value; render(); },
-  );
-
-  setAskContext({
-    key: "ideas",
-    label: "Personal notes & discoveries",
-    scope: "ideas",
-    placeholder: "Ask about your notes…",
-    suggestion: "Summarize my notes",
-    onResult: (result) => {
-      if (result?.saved) {
-        saved = [result.saved, ...saved.filter((item) => item.id !== result.saved.id)];
-        render();
-      }
-    },
-  });
-
-  page.append(heading("", "Ideas.", "Your thoughts, questions and discoveries."), form, message, filters, journal);
-  api("/api/ideas").then(({ items }) => { saved = items; render(); })
-    .catch((error) => { message.textContent = error.message; render(); })
-    .finally(() => { save.disabled = false; });
-
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (save.disabled) return;
-    save.disabled = true;
-    try {
-      const item = await api("/api/ideas", { body: field.value });
-      saved.unshift(item);
-      field.value = "";
-      message.textContent = "Remark saved.";
-      field.focus();
-      render();
-    } catch (error) { message.textContent = error.message; }
-    finally { save.disabled = false; }
-  });
 }
 
 export function observatory() {
@@ -179,17 +96,30 @@ export function observatory() {
   detail.id = "obs-detail";
   detail.hidden = true;
 
-  const dialog = el("dialog", "transcript-dialog");
-  dialog.id = "transcript-dialog";
-  dialog.setAttribute("aria-labelledby", "transcript-heading");
-  dialog.innerHTML = `
-    <div class="dialoghead">
-      <div><h2 id="transcript-heading">Transcript.</h2><p id="transcript-title"></p></div>
-      <button type="button" class="close" id="transcript-close" aria-label="Close transcript">×</button>
-    </div>
-    <div id="transcript-body"></div>`;
+  const shell = el("div", "screen-shell");
+  const toolbar = el("div", "screen-toolbar");
+  toolbar.innerHTML = '<span class="screen-location"><span class="screen-led" aria-hidden="true"></span> Observatory <span class="screen-slash">/</span> Workspace</span><span class="screen-label">ReelMind</span>';
+  const content = el("div", "screen-content");
+  content.append(intro, rest, collection, detail);
+  shell.append(toolbar, content);
+  page.replaceChildren(shell);
 
-  page.replaceChildren(intro, rest, collection, detail, dialog);
+  try {
+    if (sessionStorage.getItem("reelmind.enter-observatory") === "1") {
+      sessionStorage.removeItem("reelmind.enter-observatory");
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        shell.animate(
+          [
+            { clipPath: "inset(24% 28% 24% 28% round 5px)", opacity: 0.85 },
+            { clipPath: "inset(0px 0px 0px 0px round 13px)", opacity: 1 },
+          ],
+          { duration: 340, easing: "cubic-bezier(.22,.75,.22,1)", fill: "both" },
+        );
+      }
+    }
+  } catch {
+    // Ignore storage errors.
+  }
 
   if (!retrieved.length) {
     const empty = el("div", "glass-archive");
@@ -225,6 +155,53 @@ export function observatory() {
   let version = 0;
   let pollTimer = null;
   let savedScrollY = 0;
+  const batchBar = el("div", "obs-batch");
+  const batchLabel = el("span");
+  batchLabel.setAttribute("role", "status");
+  let batchTimer, batchVersion = 0, nextAction = null;
+  const batchButton = action("Analyze all", () => refreshBatch(nextAction), "btn primary");
+  batchBar.append(batchButton, batchLabel);
+  intro.append(batchBar);
+
+  async function refreshBatch(command = "status") {
+    clearTimeout(batchTimer);
+    const generation = ++batchVersion;
+    batchBar.hidden = view === "detail" || totalCount <= 1;
+    if (totalCount <= 1) return;
+    batchButton.hidden = totalCount > 240;
+    if (batchButton.hidden) {
+      batchLabel.textContent = "Narrow your search to analyze up to 240 reels together.";
+      return;
+    }
+    if (command !== "status" || !nextAction) batchButton.disabled = true;
+    try {
+      for (let page = 0; page < totalPages; page++) {
+        await ensurePageLoaded(page);
+        if (generation !== batchVersion) return;
+      }
+      const ids = [...new Set(retrieved.filter(Boolean).map(item => item.reel_id))];
+      if (ids.length !== totalCount) throw new Error("Refresh the search to update these reels.");
+      const body = command === "start" ? { start: true } : { action: command };
+      const result = await api("/api/analyze/batch", { reel_ids: ids, ...body });
+      if (generation !== batchVersion) return;
+      const { ready, total, pending, paused, failed } = result;
+      batchLabel.textContent = [ready || pending || paused || failed ? ready + " of " + total + " ready" : "",
+        paused ? paused + " paused" : "", failed ? failed + " unavailable" : ""].filter(Boolean).join(" · ");
+      nextAction = paused ? "resume" : pending ? "pause" : "start";
+      batchButton.textContent = paused ? "Resume" : pending ? "Pause" : failed ? "Retry remaining" : "Analyze all";
+      batchButton.hidden = ready === total;
+      if (pending) batchTimer = setTimeout(refreshBatch, 3000);
+    } catch (error) {
+      if (generation === batchVersion) {
+        batchLabel.textContent = error.message;
+        nextAction = "status";
+        batchButton.textContent = "Refresh";
+      }
+    } finally {
+      if (generation === batchVersion) batchButton.disabled = false;
+    }
+  }
+  window.addEventListener("reelmind-batch", () => refreshBatch());
 
   function stopPolling() {
     if (pollTimer !== null) {
@@ -259,6 +236,7 @@ export function observatory() {
       retrieved[globalIdx] = items[i];
     }
     writeSession("reelmind.retrieved", retrieved.filter(Boolean).slice(0, 240));
+
     return items;
   }
 
@@ -349,8 +327,10 @@ export function observatory() {
       poster.style.setProperty("--i", String(idx));
       poster.setAttribute("aria-label", `Open reel ${globalIndex + 1}: ${shortTitle(reel)}`);
       const img = el("img");
-      img.loading = "lazy";
-      img.alt = shortTitle(reel);
+      img.decoding = "async";
+      img.loading = idx < 6 ? "eager" : "lazy";
+      img.fetchPriority = idx < 6 ? "high" : "low";
+      img.alt = "";
       const badge = el("span", "poster-status", "No frame");
       badge.hidden = true;
       attachPoster(img, reel, globalIndex, () => { badge.hidden = false; });
@@ -457,6 +437,7 @@ export function observatory() {
       filters: null,
       curated: true,
     });
+    refreshBatch();
     const badge = deck.querySelector(".count-badge");
     if (badge) badge.textContent = `${totalCount} reels`;
     trigger.setAttribute("aria-label", `Explore all ${totalCount} retrieved reels`);
@@ -494,7 +475,7 @@ export function observatory() {
         reelIds: loaded.map((r) => r.reel_id),
         items: loaded,
         filters: isCurated ? null : cleanFilters(),
-        curated: isCurated,
+        curated: isCurated || loaded.length === totalCount,
         placeholder: "Ask about these reels…",
         onResult: (response) => {
           if (Array.isArray(response?.curated_reels)) {
@@ -505,11 +486,10 @@ export function observatory() {
     }
   }
 
-  function showProgress(message, elapsedS) {
-    const timing = elapsedS > 0 ? ` (${Math.round(elapsedS)}s)` : "";
+  function showProgress(message) {
     toast.replaceChildren(
       el("span", "loading-indicator"),
-      el("span", "", `${message}${timing}`),
+      el("span", "", message || "Reading this reel…"),
     );
   }
 
@@ -520,7 +500,7 @@ export function observatory() {
       const job = await api("/api/analyze?" + new URLSearchParams({ reel_id: reel.reel_id }));
       if (currentVersion !== version) return;
       if (job.status === "running") {
-        showProgress(job.message || "Analyzing reel…", job.elapsed_s || 0);
+        showProgress(job.stage === "queued" ? "Waiting to analyze…" : "Reading this reel…");
         pollTimer = setTimeout(() => pollAnalysis(reel, currentVersion, analyzeBtn), 1200);
         return;
       }
@@ -528,6 +508,10 @@ export function observatory() {
         const report = await api("/api/evidence?" + new URLSearchParams({ reel_id: reel.reel_id }));
         evidenceCache.set(reel.reel_id, report);
         if (currentVersion === version) renderDetail(selected, report);
+        return;
+      }
+      if (job.status === "paused") {
+        await loadDetail(selected);
         return;
       }
       if (job.status === "failed") {
@@ -555,7 +539,7 @@ export function observatory() {
       analyzeBtn.disabled = true;
       analyzeBtn.textContent = "Analyzing…";
     }
-    showProgress("Starting reel analysis…", 0);
+    showProgress("Reading this reel…");
     try {
       const job = await api("/api/analyze", { reel_id: reel.reel_id });
       if (currentVersion !== version) return;
@@ -577,42 +561,6 @@ export function observatory() {
     }
   }
 
-  function openTranscriptModal(reel, report) {
-    savedScrollY = window.scrollY;
-    dialog.querySelector("#transcript-title").textContent = shortTitle(reel);
-    const body = dialog.querySelector("#transcript-body");
-    body.replaceChildren();
-
-    if (report?.frame?.url) {
-      const visual = el("img", "dialog-visual");
-      visual.src = report.frame.url;
-      visual.alt = "Extracted evidence frame";
-      body.append(visual);
-    }
-
-    const segments = report?.segments || [];
-    const ocr = report?.ocr || "";
-    if (!segments.length && !ocr) {
-      const msg = report?.state === "ready"
-        ? "No spoken words or on-screen text were detected in this reel."
-        : "Analysis is needed for this reel. Run Analyze reel to extract speech and on-screen text.";
-      body.append(el("p", "", msg));
-    } else {
-      if (ocr) {
-        const ocrRow = el("div", "passage");
-        ocrRow.append(el("span", "", "OCR"), el("div", "", `On-screen text: ${ocr}`));
-        body.append(ocrRow);
-      }
-      for (const seg of segments) {
-        const row = el("div", "passage");
-        row.append(el("span", "", stamp(seg.start_s)), el("div", "", seg.text));
-        body.append(row);
-      }
-    }
-    dialog.showModal();
-    dialog.querySelector("#transcript-close").focus({ preventScroll: true });
-  }
-
   function renderDetail(index, report) {
     const reel = retrieved[index];
     const currentVersion = version;
@@ -630,24 +578,21 @@ export function observatory() {
     description.textContent = reel.caption || (reel.collections?.length ? reel.collections.join(" · ") : "No caption was included in this export.");
 
     actions.replaceChildren();
-    const transcriptBtn = action("View transcript ↗", () => {
-      openTranscriptModal(reel, evidenceCache.get(reel.reel_id) || report);
-    }, "btn");
-    actions.append(transcriptBtn);
 
     if (report && report.state === "ready") {
       toast.textContent = "";
     } else if (report && report.state !== "ready") {
-      const analyzeBtn = action(isRunning ? "Analyzing…" : isFailed ? "Retry analysis" : "Analyze reel", () => {
+      const analyzeBtn = action(isRunning ? "Analyzing…" : isFailed ? "Retry analysis" : job?.status === "paused" ? "Resume reel" : "Analyze reel", () => {
         startAnalysis(reel, analyzeBtn);
       }, "btn primary");
       analyzeBtn.disabled = isRunning;
       actions.append(analyzeBtn);
       if (isRunning) {
-        showProgress(job.message || "Analyzing reel…", job.elapsed_s || 0);
+        showProgress(job.stage === "queued" ? "Waiting to analyze…" : "Reading this reel…");
         pollTimer = setTimeout(() => pollAnalysis(reel, currentVersion, analyzeBtn), 800);
       } else if (isFailed) {
-        toast.textContent = job.error || "Reel analysis failed.";
+        const baseError = job.error || "Video could not be downloaded.";
+        toast.textContent = reel.caption ? `${baseError} Ask Me will still use its saved caption.` : baseError;
       }
     }
 
@@ -669,6 +614,23 @@ export function observatory() {
     }
   }
 
+  function prefetchNextReel(nextIndex) {
+    if (nextIndex < 0 || nextIndex >= retrieved.length) return;
+    const nextReel = retrieved[nextIndex];
+    if (!nextReel || evidenceCache.has(nextReel.reel_id)) return;
+    const schedule = typeof requestIdleCallback === "function" ? requestIdleCallback : (fn) => setTimeout(fn, 250);
+    schedule(() => {
+      if (view !== "detail" || evidenceCache.has(nextReel.reel_id)) return;
+      api("/api/evidence?" + new URLSearchParams({ reel_id: nextReel.reel_id }))
+        .then((report) => { evidenceCache.set(nextReel.reel_id, report); })
+        .catch(() => {});
+      const warmImg = new Image();
+      warmImg.decoding = "async";
+      warmImg.fetchPriority = "low";
+      warmImg.src = `/api/evidence/frame?reel_id=${encodeURIComponent(nextReel.reel_id)}`;
+    });
+  }
+
   async function loadDetail(index) {
     stopPolling();
     const currentVersion = ++version;
@@ -679,7 +641,11 @@ export function observatory() {
       const report = await api("/api/evidence?" + new URLSearchParams({ reel_id: reel.reel_id }));
       evidenceCache.set(reel.reel_id, report);
       if (currentVersion === version && view === "detail" && selected === index) {
+        if (report.analysis?.stage === "queued") {
+          api("/api/analyze/batch", { reel_ids: [reel.reel_id], action: "prioritize" }).catch(() => {});
+        }
         renderDetail(index, report);
+        prefetchNextReel(index + 1);
       }
     } catch (error) {
       if (currentVersion === version) toast.textContent = error.message;
@@ -688,12 +654,15 @@ export function observatory() {
 
   function navigate(nextView, index = selected) {
     stopPolling();
+    const returning = view === "detail" && nextView !== "detail";
     view = nextView;
     selected = index;
+    batchBar.hidden = nextView === "detail" || totalCount <= 1;
     rest.hidden = nextView !== "rest";
     collection.hidden = nextView !== "collection";
     detail.hidden = nextView !== "detail";
     if (nextView === "detail") loadDetail(index);
+    if (returning) refreshBatch();
     syncAskContext();
     window.scrollTo(0, 0);
     const focusTarget = nextView === "collection" ? collapseBtn : nextView === "detail" ? (document.querySelector("#study-page > .back") || detailTitle) : trigger;
@@ -733,14 +702,6 @@ export function observatory() {
     }
   });
 
-  dialog.querySelector("#transcript-close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
-  });
-  dialog.addEventListener("close", () => {
-    window.scrollTo(0, savedScrollY);
-    actions.querySelector("button")?.focus({ preventScroll: true });
-  });
-
+  refreshBatch();
   navigate(view, selected);
 }

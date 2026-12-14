@@ -108,7 +108,6 @@ function formatBackendAnswer(scope, result) {
     }
     const sources = (result.items || []).map((item) => ({
       reel_id: item.reel_id,
-      url: item.url,
       kind: item.kind,
       at_s: item.at_s,
     }));
@@ -182,18 +181,18 @@ function buildResearchSources(ctx) {
     const list = ctx.items?.length
       ? ctx.items.map((item) => ({
         title: item.caption ? item.caption.slice(0, 56) : item.reel_id,
-        status: ctx.reelIds?.length === 1 ? "Reading" : "Checking evidence",
+        status: ctx.reelIds?.length === 1 ? "Reading" : "Checking reel",
       }))
-      : (ctx.reelIds || []).map((id) => ({ title: id, status: "Checking evidence" }));
+      : (ctx.reelIds || []).map((id) => ({ title: id, status: "Checking reel" }));
     return list.slice(0, 20);
   }
   if (ctx.scope === "ideas") {
     return [{ title: "Personal notes & saved discoveries", status: "Searching" }];
   }
   if (ctx.scope === "archive" && ctx.collectionId) {
-    return [{ title: ctx.label || "Active collection", status: "Searching captions & transcripts" }];
+    return [{ title: ctx.label || "Active collection", status: "Searching collection" }];
   }
-  return [{ title: ctx.label || "Saved library", status: "Searching catalog" }];
+  return [{ title: ctx.label || "Saved library", status: "Searching library" }];
 }
 
 function appendInlineMarkdown(parent, text) {
@@ -229,7 +228,7 @@ function isTableSeparator(line) {
   return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line);
 }
 
-function renderMarkdown(container, text) {
+export function renderMarkdown(container, text) {
   const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
   let listNode = null;
   let listTag = null;
@@ -322,6 +321,30 @@ function renderMarkdown(container, text) {
   flushList();
 }
 
+export function renderAnswer(container, answer, evidence = {}) {
+  function friendlyKind(kind) {
+    const low = String(kind || "").toLowerCase();
+    if (low === "ocr") return "On-screen text";
+    if (low === "transcript" || low === "speech") return "Spoken";
+    if (low === "caption") return "Caption";
+    return "From reel";
+  }
+  function cite(source) {
+    const quote = el("blockquote", "recall-quote", source.text);
+    quote.append(el("small", "", friendlyKind(source.kind)));
+    container.append(quote);
+  }
+  if (evidence.claims?.length) {
+    for (const claim of evidence.claims) {
+      renderMarkdown(container, claim.text);
+      cite(claim.source);
+    }
+  } else {
+    renderMarkdown(container, answer);
+    for (const source of evidence.excerpts || []) cite(source);
+  }
+}
+
 function renderChat() {
   const { history, input, send } = elements();
   if (!history) return;
@@ -337,10 +360,7 @@ function renderChat() {
     history.append(el("div", "question", turn.q));
     if (turn.answer !== null) {
       const answerNode = el("div", "answer");
-      renderMarkdown(answerNode, turn.answer);
-      if (turn.provenance) {
-        answerNode.append(el("small", "", turn.provenance));
-      }
+      renderAnswer(answerNode, turn.answer, turn);
       if (turn.openObservatory && activeContext.scope !== "observatory") {
         answerNode.append(link("Open in Observatory ↗", "/observatory", "ask-source-link"));
       } else if (turn.sources?.length) {
@@ -366,6 +386,12 @@ function renderChat() {
         renderChat();
       });
       history.append(activity);
+      if (turn.stopWait) {
+        const stopBtn = el("button", "ask-source-link", "Stop waiting");
+        stopBtn.type = "button";
+        stopBtn.addEventListener("click", () => turn.stopWait());
+        history.append(stopBtn);
+      }
       if (turn.expanded && turn.researchSources?.length) {
         const list = el("div", "research-list");
         for (const src of turn.researchSources) {
@@ -390,7 +416,7 @@ async function submitQuestion(event) {
   const historyPayload = thread
     .filter((item) => item.answer !== null && !item.error)
     .slice(-6)
-    .map((item) => ({ q: item.q, a: item.answer, sources: item.sources || [] }));
+    .map((item) => ({ q: item.q, a: item.answer.slice(0, 1200) }));
 
   const researchSources = buildResearchSources(ctx);
   const count = ctx.reelIds?.length || 0;
@@ -438,13 +464,51 @@ async function submitQuestion(event) {
 
     const response = await api("/api/agent", payload, controller.signal);
 
-    if (response.mode === "agent") {
+    if (response.mode === "batch_analysis") {
+      window.dispatchEvent(new Event("reelmind-batch"));
+      let status = response;
+      let stoppedEarly = false;
+      turn.stopWait = () => {
+        stoppedEarly = true;
+        controller.abort();
+      };
+      const formatBatchStatus = (s) => `Preparing ${s.total} reels… (${s.ready || 0} ready)`;
+      while (status.pending > 0 && !stoppedEarly) {
+        turn.activityLabel = formatBatchStatus(status);
+        renderChat();
+        try {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, 1500);
+            controller.signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              reject(new DOMException("Aborted", "AbortError"));
+            }, { once: true });
+          });
+          status = await api("/api/analyze/batch", { reel_ids: response.reel_ids, start: false }, controller.signal);
+        } catch (err) {
+          if (err.name === "AbortError" && stoppedEarly) break;
+          throw err;
+        }
+      }
+      turn.stopWait = null;
+      if (stoppedEarly) {
+        turn.answer = `Stopped waiting (${status.ready || 0} of ${status.total} reels ready so far). You can ask your question now while the rest finish in the background.`;
+      } else if (status.paused) {
+        turn.answer = status.ready + " ready. Resume analysis in Observatory when you want to continue.";
+      } else if ((status.failed || 0) > 0) {
+        turn.answer = `${status.ready || 0} of ${status.total} reels are ready (${status.failed} could not be read). Ask your question whenever you're ready.`;
+      } else {
+        turn.answer = `All ${status.total} reels are ready. Ask your question whenever you're ready.`;
+      }
+    } else if (response.mode === "agent") {
       turn.answer = response.answer;
+      turn.claims = response.claims;
+      turn.excerpts = response.excerpts;
       turn.sources = response.sources || [];
       const missingCount = (response.missing || []).length;
       turn.provenance = missingCount
         ? `${missingCount} reel${missingCount === 1 ? "" : "s"} need analysis`
-        : "";
+        : response.status === "cited" ? "From your saved reels" : "Insufficient evidence";
       turn.openObservatory = Boolean(turn.sources.length && ctx.scope !== "observatory");
       if (turn.sources.length && ctx.scope !== "observatory") {
         captureRetrieved(turn.sources, false);
@@ -476,7 +540,9 @@ async function submitQuestion(event) {
 
       const formatted = formatBackendAnswer(ctx.scope, result);
       turn.answer = formatted.text;
-      turn.provenance = formatted.provenance;
+      turn.provenance = response.missing_api_key
+        ? "From your saved reels"
+        : formatted.provenance;
       turn.sources = formatted.sources;
       turn.openObservatory = Boolean(formatted.openObservatory);
       if (formatted.filters && activeContext.key === k) {
@@ -485,6 +551,7 @@ async function submitQuestion(event) {
       if (typeof ctx.onResult === "function") ctx.onResult(result);
     }
   } catch (error) {
+    turn.stopWait = null;
     if (error.name === "AbortError") return;
     turn.answer = error.message || "ReelMind could not complete that request.";
     turn.provenance = "Request failed";

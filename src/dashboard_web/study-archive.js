@@ -110,7 +110,7 @@ const SHELF_SLOTS = [
 
 const ARCHIVE_ROOM_SVG = `<svg class="archive-scene" viewBox="0 0 1000 465" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"><defs>
 <radialGradient id="daylight-gradient"><stop id="spill-color" stop-color="#dbb488" stop-opacity=".12"/><stop offset="1" stop-color="#dbb488" stop-opacity="0"/></radialGradient><radialGradient id="ambient"><stop stop-color="#332b20" stop-opacity=".62"/><stop offset="1" stop-color="#030303" stop-opacity="0"/></radialGradient><radialGradient id="light"><stop stop-color="#d0a66c" stop-opacity=".22"/><stop offset="1" stop-color="#d0a66c" stop-opacity="0"/></radialGradient><linearGradient id="wood" x2="0" y2="1"><stop stop-color="#69543d"/><stop offset="1" stop-color="#3c2e23"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop id="sky-top" stop-color="#142025"/><stop id="sky-bottom" offset="1" stop-color="#344238"/></linearGradient><linearGradient id="beam" x2="0" y2="1"><stop stop-color="#d9b57f" stop-opacity=".18"/><stop offset="1" stop-color="#d9b57f" stop-opacity="0"/></linearGradient></defs>
-<ellipse cx="505" cy="250" rx="490" ry="225" fill="url(#ambient)" opacity=".27"/><ellipse cx="762" cy="267" rx="225" ry="197" fill="url(#light)" opacity=".45"/><ellipse id="daylight-spill" cx="828" cy="266" rx="150" ry="110" fill="url(#daylight-gradient)" opacity="0"/><path d="M33 400H967M27 419H973M17 441H983M150 400l-38 65m230-65-18 65m190-65v65m183-65 20 65m150-65 38 65" stroke="#2c261e" stroke-width="1"/><ellipse cx="653" cy="427" rx="284" ry="24" fill="#2d2a21" stroke="#493e2d"/><ellipse cx="653" cy="427" rx="263" ry="17" stroke="#66543a" opacity=".55"/>
+<ellipse cx="505" cy="250" rx="490" ry="225" fill="url(#ambient)" opacity=".27"/><ellipse id="archive-lamp-glow" cx="898" cy="300" rx="180" ry="150" fill="url(#light)" opacity=".45"/><ellipse id="daylight-spill" cx="828" cy="266" rx="150" ry="110" fill="url(#daylight-gradient)" opacity="0"/><path d="M33 400H967M27 419H973M17 441H983M150 400l-38 65m230-65-18 65m190-65v65m183-65 20 65m150-65 38 65" stroke="#2c261e" stroke-width="1"/><ellipse cx="653" cy="427" rx="284" ry="24" fill="#2d2a21" stroke="#493e2d"/><ellipse cx="653" cy="427" rx="263" ry="17" stroke="#66543a" opacity=".55"/>
 <g stroke="#6b5741" stroke-linejoin="round"><rect x="37" y="119" width="633" height="273" rx="3" fill="#34291e"/><rect x="46" y="129" width="615" height="239" rx="2" fill="#191713"/><rect x="43" y="112" width="624" height="12" rx="2" fill="#4b392b"/><path d="M48 123h613" stroke="#9b815d" opacity=".5"/><path d="M253 130v237m204-237v237" stroke="#4e3d2d" stroke-width="9"/><path d="M48 247h612" stroke="#4e3d2d" stroke-width="10"/><path d="M50 242h608M50 367h608" stroke="#8b7252"/><rect x="45" y="369" width="617" height="22" rx="1" fill="#4b392b"/><path d="M54 391v9m597-9v9" stroke-width="7"/><path d="M63 379h579" opacity=".35"/></g>
 <g stroke="#8e7b60" stroke-width="1" stroke-linejoin="round"><rect x="62" y="106" width="105" height="6" rx="1" fill="#6b775f"/><rect x="69" y="99" width="89" height="7" rx="1" fill="#a89574"/><rect x="80" y="93" width="77" height="6" rx="1" fill="#715940"/>
 <g transform="translate(220 88)" stroke-linecap="round" stroke-linejoin="round">
@@ -133,7 +133,7 @@ const ARCHIVE_ROOM_SVG = `<svg class="archive-scene" viewBox="0 0 1000 465" aria
 <g transform="translate(883 281) rotate(-4)"><path d="M-18 0q14-5 23 2 12-6 25-1l-1 13q-13-4-24 2-10-6-24-2z" fill="#bba787" stroke="#79694f"/><path d="M5 2v14m-19-10 13 1m-13 3 13 1m11-5 15-2m-15 6 15-2" stroke="#86765e" stroke-width=".7"/></g>
 </g>
 <g transform="translate(674 23) rotate(-5 35 45)"><rect x="0" y="0" width="62" height="91" rx="1" fill="#51412f" stroke="#7e684a"/><rect x="4" y="4" width="54" height="83" fill="#b3a07c"/><text x="31" y="18" text-anchor="middle" font-family="Georgia" font-style="italic" font-size="9" fill="#55432e">Weekend.</text><rect x="10" y="26" width="42" height="42" fill="#68786a"/><circle cx="39" cy="37" r="9" fill="#d0b589"/><path d="M10 61 25 40 35 52 43 43 52 54v14H10z" fill="#414e40"/><path d="M17 76h28m-20 5h13" stroke="#74634a" stroke-width=".8"/></g>
-<g id="window-lamp" stroke="#a48b65"><path d="M950 234v-64l-17-18" stroke-width="2.6"/><path d="M916 147q11-18 23 0l9 23h-41z" fill="#bba079"/><path id="window-lamp-beam" d="m907 170-24 65h80l-15-65z" fill="url(#beam)" stroke="none"/><ellipse cx="928" cy="170" rx="20" ry="2.3" fill="#e5cda0"/><path d="M940 234h20" stroke-width="4" stroke-linecap="round"/></g></svg>`;
+<g id="window-lamp" transform="translate(242 145.5) scale(0.72)" stroke="#a48b65"><path d="M950 234v-64l-17-18" stroke-width="2.6"/><path d="M916 147q11-18 23 0l9 23h-41z" fill="#bba079"/><path id="window-lamp-beam" d="m907 170-24 65h80l-15-65z" fill="url(#beam)" stroke="none"/><ellipse id="archive-lamp-bulb" cx="928" cy="170" rx="20" ry="2.3" fill="#e5cda0"/><path d="M940 234h20" stroke-width="4" stroke-linecap="round"/></g></svg>`;
 
 export function archive() {
   const shell = el("div", "archive-shell");
@@ -142,13 +142,13 @@ export function archive() {
 
   const toolbar = el("div", "archive-toolbar");
   const toolbarLabel = el("span", "muted", "Your collections");
-  const browseButton = el("button", "archive-text-btn", "Browse all collections ↗");
+  const browseButton = el("button", "archive-text-btn", "Browse all collections →");
   browseButton.type = "button";
   toolbar.append(toolbarLabel, browseButton);
 
   const roomSection = el("section");
   const roomBox = el("div", "archive-room");
-  roomBox.innerHTML = ARCHIVE_ROOM_SVG;
+  roomBox.innerHTML = ARCHIVE_ROOM_SVG + `<svg aria-hidden="true" class="portrait-cabinet-top" viewBox="0 0 320 60"><g stroke="#8f795a" stroke-linejoin="round"><path d="M11 53H309" stroke="#655039" stroke-width="5"/><rect fill="#887657" height="9" rx="2" width="73" x="22" y="42"/><rect fill="#61725a" height="8" rx="2" width="61" x="29" y="33"/><rect fill="#9e8767" height="8" rx="2" width="55" x="38" y="25"/><g transform="translate(131 40)"><ellipse cx="8" cy="0" fill="#a59173" rx="27" ry="14"/><circle cx="-15" cy="2" fill="#b5a080" r="10"/><path d="m-22-4-2-11 10 7 7-8v13" fill="#b5a080"/><path d="M-19 3q3 3 6 0m27 2q14 5 14-4" fill="none" stroke="#66503e" stroke-width="2"/></g><rect fill="#65715a" height="37" rx="4" width="30" x="180" y="15"/><rect fill="#26342b" height="13" rx="2" width="20" x="185" y="20"/><path d="M188 42h8m-4-4v8" stroke="#bbb394"/><circle cx="203" cy="43" fill="#ad8965" r="2"/><path d="M276 36q-21-13-17-27 17 5 17 27m0 0q-1-30 11-34 7 17-11 34m0 0q18-24 30-15-9 15-30 15" fill="#788b66"/><path d="M264 36h25l-4 17h-17Z" fill="#7b674c"/></g></svg>`;
 
   const shelfButtons = SHELF_SLOTS.map((slot) => {
     const button = el("button", "shelf-item");
@@ -171,7 +171,7 @@ export function archive() {
   mobileWindow.setAttribute("class", "mobile-window");
   mobileWindow.setAttribute("viewBox", "710 62 255 185");
   mobileWindow.setAttribute("aria-hidden", "true");
-  mobileWindow.innerHTML = '<use href="#time-window"/><use href="#window-lamp"/>';
+  mobileWindow.innerHTML = '<use href="#time-window"/>';
 
   const compact = el("div", "archive-compact", "Your archive · collections");
   roomSection.append(roomBox, mobileWindow, compact);
@@ -185,22 +185,28 @@ export function archive() {
   searchInput.type = "search";
   searchInput.placeholder = "Find a collection…";
   searchInput.setAttribute("aria-label", "Find a collection");
-  const newColBtn = action("New collection", () => { createForm.hidden = false; newColInput.focus(); });
-  listControls.append(searchInput, newColBtn);
+  const refreshBtn = action("Refresh exports", async () => {
+    refreshBtn.disabled = true;
+    listMessage.textContent = "Refreshing exports…";
+    try {
+      const result = await api("/api/import", {});
+      const data = await api("/api/collections");
+      allCollections = data.collections || [];
+      renderShelf();
+      renderList();
+      listMessage.textContent = `Exports refreshed (${number(result.new_posts || 0)} new).`;
+    } catch (error) {
+      listMessage.textContent = error.message;
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  }, "quiet");
+  listControls.append(searchInput, refreshBtn);
   listTop.append(listHeading, listControls);
 
-  const createForm = el("form", "inline-form");
-  createForm.hidden = true;
-  const newColInput = searchField("Collection name", "Collection name");
-  newColInput.type = "text";
-  newColInput.required = true;
-  newColInput.maxLength = 120;
-  const createSubmit = action("Create");
-  createSubmit.type = "submit";
-  createForm.append(newColInput, createSubmit, action("Cancel", () => { createForm.hidden = true; newColBtn.focus(); }));
   const listMessage = status();
   const rowsTarget = el("div");
-  listSection.append(listTop, createForm, listMessage, rowsTarget);
+  listSection.append(listTop, listMessage, rowsTarget);
 
   const detailSection = el("section");
   detailSection.hidden = true;
@@ -208,12 +214,27 @@ export function archive() {
   const detailTitle = el("h2");
   const detailMeta = el("p", "archive-detail-meta");
   detailHead.append(detailTitle, detailMeta);
+  let detailMode = "all";
+  let reloadDetail = () => {};
+  const detailFilters = filterBar([["all", "All"], ["observed", "Observed"], ["unobserved", "Unobserved"], ["retrieved", "Retrieved"]], (nextMode) => {
+    detailMode = nextMode;
+    reloadDetail();
+  });
   const reelsTarget = el("div");
   reelsTarget.setAttribute("aria-live", "polite");
-  detailSection.append(detailHead, reelsTarget);
+  detailSection.append(detailHead, detailFilters, reelsTarget);
 
   shell.append(intro, toolbar, roomSection, listSection, detailSection);
   page.append(shell);
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    shell.animate(
+      [
+        { opacity: 0, transform: "translateX(-28px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 340, easing: "cubic-bezier(.22,.75,.22,1)", fill: "both" },
+    );
+  }
 
   let mode = "room";
   const navStack = ["room"];
@@ -236,7 +257,7 @@ export function archive() {
       setAskContext({
         key: `collection:${activeCollection.collection_id}`,
         label: activeCollection.name,
-        scope: "collection",
+        scope: "archive",
         collectionId: activeCollection.collection_id,
         placeholder: `Ask about ${activeCollection.name}…`,
         suggestion: `What are the main ideas in ${activeCollection.name}?`,
@@ -257,8 +278,7 @@ export function archive() {
     roomSection.hidden = nextMode !== "room";
     listSection.hidden = nextMode !== "list";
     detailSection.hidden = nextMode !== "detail";
-    toolbar.hidden = nextMode === "detail";
-    browseButton.textContent = nextMode === "list" ? "Return to room ↗" : "Browse all collections ↗";
+    toolbar.hidden = nextMode !== "room";
     if (nextMode !== "detail") activeCollection = null;
     syncAsk();
   }
@@ -271,12 +291,14 @@ export function archive() {
   function openCollection(col) {
     if (!col) return;
     activeCollection = col;
+    detailMode = "all";
+    detailFilters.querySelectorAll(".tab").forEach((btn, idx) => btn.setAttribute("aria-pressed", String(idx === 0)));
     pushMode("detail");
     const cleanName = (col.name || "").trim();
     detailTitle.textContent = `${cleanName}.`;
     detailMeta.textContent = `${number(col.reel_count)} saved reels · ${col.origin}`;
-    const load = postPages(reelsTarget, () => ({ collection_id: col.collection_id }), () => "all", col.collection_id);
-    load();
+    reloadDetail = postPages(reelsTarget, () => ({ collection_id: col.collection_id }), () => detailMode, col.collection_id);
+    reloadDetail();
   }
 
   function renderList() {
@@ -290,8 +312,7 @@ export function archive() {
       const mini = el("span", "archive-mini", "▱");
       const info = el("span", "info");
       info.append(el("strong", "", cleanName), el("small", "", `${number(col.reel_count)} reels · ${col.origin}`));
-      const arr = el("span", "arr", "↗");
-      btn.append(mini, info, arr);
+      btn.append(mini, info);
       btn.addEventListener("click", () => openCollection(col));
       rowsTarget.append(btn);
     }
@@ -355,36 +376,19 @@ export function archive() {
   }
 
   browseButton.addEventListener("click", () => {
-    if (mode === "list") {
-      navStack.length = 1;
-      navStack[0] = "room";
-      showMode("room");
-    } else {
-      pushMode("list");
-      renderList();
-    }
+    pushMode("list");
+    renderList();
   });
   searchInput.addEventListener("input", renderList);
 
-  createForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const titleText = newColInput.value.trim();
-    if (!titleText) return;
-    createSubmit.disabled = true;
-    try {
-      const result = await api("/api/ask", { prompt: `Create a collection called "${titleText}"` });
-      listMessage.textContent = result.summary || `Collection ${titleText} ready.`;
-      newColInput.value = "";
-      createForm.hidden = true;
-      await loadCollections();
-    } catch (error) {
-      listMessage.textContent = error.message;
-    } finally {
-      createSubmit.disabled = false;
-    }
+  mountLivingWindow({
+    lampGlowId: "archive-lamp-glow",
+    lampGlowScale: 0.45,
+    lampBeamId: "window-lamp-beam",
+    lampBeamScale: 1,
+    lampBulbId: "archive-lamp-bulb",
+    lampBulbLit: "#e5cda0",
   });
-
-  mountLivingWindow();
   showMode("room");
   loadCollections();
 }

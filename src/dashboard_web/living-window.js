@@ -71,6 +71,12 @@ export function devWindowHour() {
   return null;
 }
 
+export function automaticLampLevel(hour) {
+  const h = ((hour % 24) + 24) % 24;
+  const t = h >= 5 && h < 6 ? 6 - h : h >= 18 && h < 19 ? h - 18 : h >= 6 && h < 18 ? 0 : 1;
+  return t * t * (3 - 2 * t);
+}
+
 export function localDecimalHour(date = new Date()) {
   const override = devWindowHour();
   if (override !== null) return override;
@@ -101,8 +107,15 @@ export function mountLivingWindow(options = {}) {
     starsGroupId = "window-stars",
     spillColorId = "spill-color",
     spillId = "daylight-spill",
+    lampGlowId = null,
+    lampGlowScale = 1,
     lampBeamId = "window-lamp-beam",
+    lampBeamScale = 1,
+    lampBulbId = null,
+    lampBulbLit = "#f4d6a2",
+    lampBulbOff = "#76654b",
     sunBounds = null,
+    onApply = null,
   } = options;
 
   const get = (id) => (id ? root.getElementById?.(id) || document.getElementById(id) : null);
@@ -112,7 +125,8 @@ export function mountLivingWindow(options = {}) {
   };
 
   function apply() {
-    const p = windowPalette(localDecimalHour());
+    const hour = localDecimalHour();
+    const p = windowPalette(hour);
     const coords = mapCoords(p.x, p.y, sunBounds);
     attr(skyTopId, "stop-color", p.top);
     attr(skyBottomId, "stop-color", p.bottom);
@@ -128,11 +142,26 @@ export function mountLivingWindow(options = {}) {
     }
     attr(spillColorId, "stop-color", p.disc);
     attr(spillId, "opacity", p.spill);
-    attr(lampBeamId, "opacity", p.lamp);
+
+    const lampLevel = automaticLampLevel(hour);
+    attr(lampGlowId, "opacity", lampLevel * lampGlowScale);
+    attr(lampBeamId, "opacity", lampLevel * lampBeamScale);
+    if (lampBulbId) attr(lampBulbId, "fill", blendHex(lampBulbOff, lampBulbLit, lampLevel));
+    if (typeof onApply === "function") onApply(p, lampLevel, lampBulbOff, lampBulbLit, blendHex);
+  }
+
+  if (typeof window !== "undefined") {
+    window.curiosityPreviewTime = (hour = null) => {
+      const parsed = hour === null ? null : Number(hour);
+      window.__REELMIND_DEV_WINDOW_HOUR = parsed !== null && Number.isFinite(parsed) ? parsed : undefined;
+      apply();
+    };
   }
 
   apply();
-  const timer = window.setInterval(apply, 60000);
+  const timer = window.setInterval(() => {
+    if (!document.hidden) apply();
+  }, 60000);
   const onVisibility = () => {
     if (!document.hidden) apply();
   };
