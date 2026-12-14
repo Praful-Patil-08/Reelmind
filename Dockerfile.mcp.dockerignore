@@ -13,3 +13,6 @@ src/*
 !src/snapshot_exports.py
 !src/study_context.py
 !src/evidence_transfer.py
+!src/oauth_consent.py
+!src/oauth_consent.html
+!src/oauth_consent.js

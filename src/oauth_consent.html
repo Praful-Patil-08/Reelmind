@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Connect ReelMind</title>
+<style nonce="__NONCE__">
+  body { margin: 0; font: 16px system-ui, sans-serif; color: #21251f; background: #f4f4ed; }
+  main { width: min(30rem, 85%); margin: 10vh auto; padding: 2rem; background: white; border-radius: 1rem; }
+  label, input { display: block; }
+  input, button { padding: .7rem; font: inherit; margin: .35rem 0 .9rem; }
+  input { width: 100%; box-sizing: border-box; }
+  button { cursor: pointer; }
+  #details, #status { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect ReelMind</h1>
+  <p id="status" role="status">Start the connection from ChatGPT.</p>
+  <form id="signin" hidden>
+    <label for="email">ReelMind email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+  <section id="consent" hidden>
+    <h2>Allow ChatGPT to access ReelMind?</h2>
+    <p id="details"></p>
+    <p>ChatGPT can search your saved reels, read their evidence, and save notes and collections at your request.</p>
+    <button type="button" id="approve">Allow</button>
+    <button type="button" id="deny">Deny</button>
+  </section>
+</main>
+<script nonce="__NONCE__">const config = __CONFIG__;
+__SCRIPT__
+</script>
+</body>
+</html>

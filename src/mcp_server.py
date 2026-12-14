@@ -32,6 +32,7 @@ from src.plugin_upload import DEFAULT_FILE_HOSTS, UploadError, import_uploads
 
 
 SCOPE = "reelmind:library"
+SUPABASE_SCOPE = "openid"
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "processed" / "mcp"
 LIBRARY_INSTRUCTIONS = (
     "Use recall_reel for incomplete memories. Cite only returned passages and their actual timestamps. "
@@ -196,15 +197,20 @@ class PendingResult(TypedDict):
 
 
 class JWTVerifier:
-    def __init__(self, issuer, resource_url, jwks_url):
+    def __init__(self, issuer, resource_url, jwks_url, *, algorithm="RS256",
+                 supabase_client_id=None):
+        if algorithm not in {"RS256", "ES256"}:
+            raise ValueError("Set REELMIND_OAUTH_ALGORITHM to RS256 or ES256.")
         self.issuer = issuer
         self.resource_url = resource_url
+        self.algorithm = algorithm
+        self.supabase_client_id = supabase_client_id
         self.keys = jwt.PyJWKClient(jwks_url, timeout=5)
 
     def decode(self, token):
         key = self.keys.get_signing_key_from_jwt(token).key
         return jwt.decode(
-            token, key, algorithms=["RS256"], audience=self.resource_url, issuer=self.issuer,
+            token, key, algorithms=[self.algorithm], audience=self.resource_url, issuer=self.issuer,
             options={"require": ["iss", "aud", "sub", "exp"]},
         )
 
@@ -214,8 +220,16 @@ class JWTVerifier:
         except (jwt.PyJWTError, OSError):
             return None
         subject = claims["sub"]
+        if not isinstance(subject, str) or not subject:
+            return None
+        if self.supabase_client_id is not None:
+            if (not self.supabase_client_id or claims.get("client_id") != self.supabase_client_id
+                    or claims.get("reelmind_access") is not True):
+                return None
+            return AccessToken(token=token, client_id=self.supabase_client_id, scopes=[SUPABASE_SCOPE],
+                               expires_at=int(claims["exp"]), resource=self.resource_url, subject=subject)
         scope = claims.get("scope", "")
-        if not isinstance(subject, str) or not subject or not isinstance(scope, str):
+        if not isinstance(scope, str):
             return None
         client_id = claims.get("azp") or claims.get("client_id") or subject
         if not isinstance(client_id, str):
@@ -263,22 +277,26 @@ class RequestBudget:
 
 
 def make_server(root, issuer, resource_url, verifier, *, file_hosts=DEFAULT_FILE_HOSTS,
-                load_uploads=import_uploads, host="127.0.0.1", port=8000):
+                load_uploads=import_uploads, host="127.0.0.1", port=8000, consent=None):
     public_host = urlsplit(resource_url).netloc
+    scope = SUPABASE_SCOPE if consent is not None else SCOPE
     mcp = FastMCP(
         "ReelMind", host=host, port=port, stateless_http=True, json_response=True, log_level="WARNING",
         max_request_body_size=64 * 1024,
         instructions="Import user-selected Instagram Saved JSON exports. " + LIBRARY_INSTRUCTIONS,
         token_verifier=verifier,
         auth=AuthSettings(issuer_url=AnyHttpUrl(issuer), resource_server_url=AnyHttpUrl(resource_url),
-                          required_scopes=[SCOPE], validate_token_resource=True),
+                          required_scopes=[scope], validate_token_resource=True),
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=[public_host, "127.0.0.1:*", "localhost:*"],
             allowed_origins=["https://chatgpt.com", "https://chat.openai.com"],
         ),
     )
-    auth_meta = {"securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}]}
+    auth_meta = {"securitySchemes": [{"type": "oauth2", "scopes": [scope]}]}
+    if consent is not None:
+        from src.oauth_consent import register_consent
+        register_consent(mcp, consent)
 
     budget = RequestBudget()
 
@@ -490,9 +508,16 @@ def main():
                       if hosts is not None else DEFAULT_FILE_HOSTS)
         if not file_hosts:
             raise ValueError("REELMIND_FILE_HOSTS must list at least one trusted ChatGPT file host.")
+        from src.oauth_consent import consent_settings
+        consent = consent_settings(issuer)
+        verifier = JWTVerifier(
+            issuer, resource, jwks,
+            algorithm=os.environ.get("REELMIND_OAUTH_ALGORITHM", "ES256" if consent else "RS256"),
+            supabase_client_id=consent["clientId"] if consent else None,
+        )
         mcp = make_server(Path(os.environ.get("REELMIND_CATALOG_DIR", DEFAULT_DB)).resolve(),
-                          issuer, resource, JWTVerifier(issuer, resource, jwks), file_hosts=file_hosts,
-                          host=os.environ.get("REELMIND_BIND_HOST", "127.0.0.1"), port=port)
+                          issuer, resource, verifier, file_hosts=file_hosts,
+                          host=os.environ.get("REELMIND_BIND_HOST", "127.0.0.1"), port=port, consent=consent)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     mcp.run(transport="streamable-http")

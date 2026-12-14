@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8000 \
 COPY requirements-mcp.txt .
 RUN python -m pip install --no-cache-dir -r requirements-mcp.txt && \
     mkdir -m 700 /library && chown 65532:65532 /library
-COPY src/*.py ./src/
+COPY src/*.py src/oauth_consent.html src/oauth_consent.js ./src/
 USER 65532:65532
 RUN python -c "import src.mcp_server"
 EXPOSE 8000

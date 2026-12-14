@@ -10,7 +10,7 @@ from unittest.mock import patch
 try:
     import httpx
     import jwt
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     from starlette.testclient import TestClient
@@ -84,6 +84,41 @@ class MCPTests(unittest.TestCase):
 
         with patch("src.plugin_upload.fetch_export", side_effect=fixture_export):
             return self.tool(token, "import_saved_reels", {"files": FILES})
+
+    def test_supabase_consent_and_client_bound_access(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        verifier = JWTVerifier(ISSUER, RESOURCE, ISSUER + "keys", algorithm="ES256",
+                               supabase_client_id="expected-client")
+        settings = {"clientId": "expected-client", "callback": "https://chatgpt.com/connector_platform_oauth_redirect",
+                    "issuer": ISSUER.rstrip("/"), "origin": ISSUER.rstrip("/"), "key": "sb_publishable_fixture"}
+        server = make_server(self.root, ISSUER, RESOURCE, verifier, consent=settings)
+        with patch.object(verifier.keys, "get_signing_key_from_jwt",
+                          return_value=SimpleNamespace(key=key.public_key())), TestClient(
+                              server.streamable_http_app(), base_url=RESOURCE.removesuffix("/mcp")
+                          ) as client:
+            page = client.get("/oauth/consent")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("Connect ReelMind", page.text)
+            self.assertIn("frame-ancestors 'none'", page.headers["content-security-policy"])
+            self.assertEqual(page.headers["cache-control"], "no-store")
+            metadata = client.get("/.well-known/oauth-protected-resource/mcp")
+            self.assertEqual(metadata.json()["scopes_supported"], ["openid"])
+
+            claims = {"iss": ISSUER, "aud": RESOURCE, "sub": "fixture-user", "exp": int(time.time()) + 300,
+                      "client_id": "expected-client", "reelmind_access": True}
+            for overrides, code in [({}, 200), ({"client_id": "other", "azp": "expected-client"}, 401),
+                                    ({"reelmind_access": "true"}, 401), ({"aud": "authenticated"}, 401),
+                                    ({"exp": int(time.time()) - 10}, 401)]:
+                with self.subTest(overrides=overrides):
+                    token = jwt.encode({**claims, **overrides}, key, algorithm="ES256", headers={"kid": "fixture"})
+                    response = client.post("/mcp", headers={"Accept": "application/json, text/event-stream",
+                                                            "Authorization": "Bearer " + token},
+                                           json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                    self.assertEqual(response.status_code, code)
+                    if code == 200:
+                        tools = response.json()["result"]["tools"]
+                        uploaded = next(tool for tool in tools if tool["name"] == "import_saved_reels")
+                        self.assertEqual(uploaded["_meta"]["securitySchemes"][0]["scopes"], ["openid"])
 
     def test_contact_and_oauth_guard(self):
         metadata = self.client.get("/.well-known/oauth-protected-resource/mcp")
