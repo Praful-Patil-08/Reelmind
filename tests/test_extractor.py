@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from src.catalog import Catalog
-from src.extractor import WhisperTranscriber, _decode_audio_ffmpeg, extract_batch
+from src.catalog import Catalog, local_catalog
+from src.extractor import WhisperTranscriber, _decode_audio_ffmpeg, extract_batch, extract_one
 from src.media import MediaError
 from src.study_context import EvidenceLibrary
 
@@ -144,9 +144,10 @@ class ExtractorTests(unittest.TestCase):
         class FakeModel:
             feature_extractor = SimpleNamespace(sampling_rate=16000)
 
-            def transcribe(self, audio, vad_filter=True):
+            def transcribe(self, audio, vad_filter=True, language=None, initial_prompt=None):
                 captured["audio"] = audio
                 captured["vad_filter"] = vad_filter
+                captured["language"] = language
                 return [SimpleNamespace(start=0.0, end=1.25, text=" Hello world ")], None
 
         transcriber = WhisperTranscriber("base")
@@ -173,6 +174,37 @@ class ExtractorTests(unittest.TestCase):
 
         self.assertEqual(status, "no_audio")
         self.assertEqual(segments, [])
+
+    def test_extract_one_falls_back_to_thumbnail_for_photo_posts(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = local_catalog(root / "index")
+            catalog.import_manifest(sample_manifest())
+            post = catalog.browse()["items"][0]
+            evidence_dir = root / "evidence"
+
+            def fake_thumb(_url, dest, cookies=None):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 32)
+                return True
+
+            with (
+                patch("src.extractor.download_reel_mp4", side_effect=MediaError("Instagram did not expose a downloadable video for this post.")),
+                patch("src.extractor.download_post_thumbnail", side_effect=fake_thumb),
+                patch("src.extractor.ocr_frames", return_value=("complete", "Load balancer diagram")),
+            ):
+                result = extract_one(
+                    catalog,
+                    post,
+                    evidence_dir=evidence_dir,
+                    transcriber=SimpleNamespace(transcribe=lambda _p: ("no_audio", [])),
+                )
+
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["speech_status"], "no_audio")
+            self.assertEqual(result["frames"], 1)
+            self.assertTrue((evidence_dir / post["reel_id"] / "frame.jpg").is_file())
+            self.assertEqual(catalog.get_knowledge([post["reel_id"]])[0]["knowledge"]["ocr_text"], "Load balancer diagram")
 
 
 if __name__ == "__main__":
