@@ -17,7 +17,8 @@ class UploadError(ValueError):
     pass
 
 
-def fetch_export(client, url, path, allowed_hosts):
+def fetch_export(client, url, path, allowed_hosts, *, max_bytes=None):
+    cap = MAX_FILE_BYTES if max_bytes is None else max_bytes
     target = httpx.URL(url)
     for _ in range(4):
         if (target.scheme != "https" or target.host not in allowed_hosts or target.userinfo
@@ -31,16 +32,16 @@ def fetch_export(client, url, path, allowed_hosts):
                 raise UploadError("The file link is unavailable or expired. Attach the export again.")
             response.raise_for_status()
             length = response.headers.get("content-length", "")
-            if length.isascii() and length.isdecimal() and int(length) > MAX_FILE_BYTES:
-                raise UploadError("Each JSON export must be 25 MiB or smaller.")
+            if length.isascii() and length.isdecimal() and int(length) > cap:
+                raise UploadError(f"Each JSON export must be {cap // (1024 * 1024)} MiB or smaller.")
 
             size = 0
             digest = hashlib.sha256()
             with path.open("xb") as destination:
                 for chunk in response.iter_bytes(chunk_size=64 * 1024):
                     size += len(chunk)
-                    if size > MAX_FILE_BYTES:
-                        raise UploadError("Each JSON export must be 25 MiB or smaller.")
+                    if size > cap:
+                        raise UploadError(f"Each JSON export must be {cap // (1024 * 1024)} MiB or smaller.")
                     destination.write(chunk)
                     digest.update(chunk)
             return digest.digest()
@@ -60,7 +61,7 @@ def import_uploads(files, allowed_hosts, *, transport=None):
                 if fingerprint not in seen:
                     paths.append(path)
                     seen.add(fingerprint)
-            return scan_exports(paths)
+            return scan_exports(paths, include_captions=True)
     except (httpx.HTTPError, httpx.InvalidURL):
         raise UploadError("The file could not be downloaded. Attach the export again.") from None
     except RecursionError:

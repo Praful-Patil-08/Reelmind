@@ -1,6 +1,44 @@
 # ReelMind
 
-A personal Instagram Reel knowledge engine. The ChatGPT plugin imports saved-post JSON into a private, searchable catalog and organizes posts into personal collections. The local CLI also supports scanning exports and archiving a selected reel in Google Drive.
+Find a saved idea from an incomplete memory. Try “tortoise and hare” to recover a linked-list algorithm, read its timestamped excerpt, and test your recall without opening a social feed.
+
+## Try the synthetic demo
+
+Use Python 3.12 with SQLite FTS5. The demo builds a temporary library of 16 hand-written examples. Feedback stays in the current browser tab. The demo uses offline keyword and concept retrieval.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-demo.txt
+.venv/bin/python main.py showcase
+```
+
+Open [Recall](http://127.0.0.1:8770/). Try “Paas wali cab” and “Quantum entanglement” for a match and a missing topic. **Test yourself** hides the excerpt until you close the exercise. Session statistics count searches and explicit confirmations, with time measured from submission.
+
+For a Docker host, build the root Dockerfile and set the service health path to `/healthz`. The image accepts `PORT` (8770 by default). The container exposes the synthetic app only. Every restart rebuilds its sample index.
+
+```sh
+docker build -t reelmind-demo .
+docker run --rm -p 127.0.0.1:8770:8770 reelmind-demo
+```
+
+[Architecture, benchmark and interview guide](docs/RECALL.md)
+
+## Search a private library
+
+Search from the main bar to open Observatory. Choose a reel to ask about it. **Analyze all** queues up to 240 results on the private dashboard. Pause holds waiting reels and lets current work finish. Opening a queued reel moves it up. Only process media you have permission to use.
+
+See the [batch and plugin guide](docs/BATCH_AND_PLUGIN.md) for local MP4 processing, benchmarks, private evidence transfer, and deployment steps. For the authenticated container use `Dockerfile.mcp`. The default Dockerfile runs the synthetic showcase.
+
+To enable offline dense retrieval, install the optional dependencies and fetch the quantized multilingual MiniLM model once. Use the project root for these commands. Set the same absolute model directory for each client process. The first query indexes the library, so allow extra time for a large catalog.
+
+```sh
+.venv/bin/python -m pip install -r requirements-embeddings.txt
+.venv/bin/python -c 'from huggingface_hub import snapshot_download; snapshot_download("Xenova/paraphrase-multilingual-MiniLM-L12-v2",allow_patterns=["tokenizer.json","onnx/model_quantized.onnx"],local_dir=".venv/reelmind-encoder")'
+export REELMIND_ENCODER="$PWD/.venv/reelmind-encoder"
+.venv/bin/python main.py benchmark
+```
+
+The local dashboard exposes aggregate counters at [metrics](http://127.0.0.1:8765/api/metrics). The latest 500 Recall requests contribute ranking latency percentiles and cache counts. Agent response states count since startup. Ratings and latest job states persist.
 
 ## Open the dashboard
 
@@ -10,7 +48,7 @@ Run `python3 main.py dashboard`, then open [ReelMind on your Mac](http://127.0.0
 
 The Observatory backend reads evidence from `data/processed/evidence/<shortcode>/analysis.json` and its companion frame by default. Set `REELMIND_ANALYSIS_DIR` when starting the server to point to a different private worker output folder, such as a mounted Colab `pilot-output` folder. The dashboard displays analysis when a worker has published it. A reel with no report is marked **Analysis needed**. Observatory prompt answers currently rank and show saved transcript and on-screen excerpts with sources and times.
 
-Try **Give me how I can learn AI agents**, **What did I save last month?**, or **Create a collection called Watch Later**. ReelMind extracts the topic from everyday questions and prioritizes tutorial cues for learning requests. Results are grounded in indexed captions, collection names, and post IDs. Select **Open in Instagram** to watch the original post or use the folder button to curate your results. The dashboard stores links and metadata and uses no model calls or media downloads.
+Try **Give me how I can learn AI agents**, **What did I save last month?**, or **Create a collection called Watch Later**. ReelMind extracts the topic from everyday questions and prioritizes tutorial cues for learning requests. Results are grounded in indexed captions, collection names, and post IDs. Select **Open in Instagram** to watch the original post or use the folder button to curate your results. With a Gemini key configured, the dashboard can send saved material to Gemini for search filtering and Ask Me. Set `GEMINI_API_KEY=""` in the process environment for local-only answers.
 
 After a search, choose **Build a learning roadmap** or ask **Based on those reels, what should I learn first?** ReelMind keeps the current search and filters, then selects caption-backed steps with a practice task and an Instagram source for each step. The roadmap uses the saved captions as evidence.
 
@@ -57,11 +95,11 @@ With the MCP dependencies installed, run this from the project folder.
 .venv/bin/python main.py demo
 ```
 
-The demo imports three sample posts, searches for Python, and creates a collection using the same MCP tools that ChatGPT calls. In a terminal you can continue with `collections`, `search robotics`, or `create Watch Later`. It uses a temporary catalog and synthetic exports, with all tool calls kept in the same process. `--interactive` enables the prompt when input is piped.
+The demo imports three sample posts, searches for Python, recalls binary search from an analogy, and creates a collection using the same MCP tools that ChatGPT calls. In a terminal you can continue with `collections`, `search robotics`, or `create Watch Later`. It uses a temporary catalog and synthetic exports, with all tool calls kept in the same process. `--interactive` enables the prompt when input is piped.
 
 ## Connect the ChatGPT plugin
 
-The MCP server exposes import, list, search, and post lookup tools alongside `list_collections`, `create_collection`, `add_to_collection`, and `remove_from_collection`. Use Python 3.11 or later with SQLite FTS5. Install the MCP dependencies with `python -m pip install -r requirements-mcp.txt`.
+Use `recall_reel` for ranked evidence and `record_feedback` for explicit votes (1, −1, 0 to reset). Search cursors are ranked offsets. Listing cursors are record IDs. The MCP server exposes import, list, search, and post lookup tools alongside `list_collections`, `create_collection`, `add_to_collection`, and `remove_from_collection`. Use Python 3.11 or later with SQLite FTS5. Install the MCP dependencies with `python -m pip install -r requirements-mcp.txt`.
 
 1. Set up an OAuth provider compatible with the [ChatGPT plugin authorization flow](https://developers.openai.com/plugins/build/auth). The provider must support authorization code with S256 PKCE and issue RS256 JWT access tokens. Configure the API audience to match the public MCP URL exactly. Include `reelmind:library` in the access token's space-delimited `scope` claim for authorized users. Use the issuer URL from the provider's metadata and the corresponding HTTPS JWKS URL.
 2. Run the server behind your HTTPS host or through a [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) if your workspace supports it. The host must forward `/mcp` and `/.well-known/oauth-protected-resource/mcp` to ReelMind.
@@ -83,7 +121,7 @@ Create and edit personal collections inside ReelMind. Imported collections keep 
 
 The server keeps a separate SQLite file per verified OAuth subject, stages raw uploads temporarily, and omits signed file URLs from logs. Attachment downloads accept `files.oaiusercontent.com` by default. If your ChatGPT connection provides a different verified OpenAI file hostname, allow it explicitly with the comma-separated `REELMIND_FILE_HOSTS` setting.
 
-Run the local suite with `python -m unittest discover -s tests` in the environment with the MCP dependencies installed. The tests exercise authenticated MCP calls and simulate the ChatGPT attachment transfer.
+Install the test dependencies with `python -m pip install numpy -r requirements-mcp.txt -r requirements-demo.txt` and run `GEMINI_API_KEY="" python -m unittest discover -s tests`. The tests exercise authenticated MCP calls and simulate the ChatGPT attachment transfer.
 
 ## Scan your exports
 

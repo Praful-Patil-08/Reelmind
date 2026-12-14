@@ -1,0 +1,13 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8000 \
+    REELMIND_BIND_HOST=0.0.0.0 REELMIND_CATALOG_DIR=/library
+COPY requirements-mcp.txt .
+RUN python -m pip install --no-cache-dir -r requirements-mcp.txt && \
+    mkdir -m 700 /library && chown 65532:65532 /library
+COPY src/*.py ./src/
+USER 65532:65532
+RUN python -c "import src.mcp_server"
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import os,socket; socket.create_connection(('127.0.0.1',int(os.environ['PORT'])),3).close()"
+CMD ["python", "-m", "src.mcp_server"]

@@ -1,0 +1,16 @@
+*
+!requirements-demo.txt
+!src/
+src/*
+!src/embeddings.py
+!src/catalog.py
+!src/recall.py
+!src/sample_library.py
+!src/parser.py
+!src/study_context.py
+!src/search_prompt.py
+!src/showcase.py
+!src/dashboard_web/
+src/dashboard_web/*
+!src/dashboard_web/recall.*
+!src/dashboard_web/study-common.js

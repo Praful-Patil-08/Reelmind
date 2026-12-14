@@ -1,0 +1,15 @@
+*
+!requirements-mcp.txt
+!src/
+src/*
+!src/catalog.py
+!src/context_pack.py
+!src/embeddings.py
+!src/mcp_server.py
+!src/parser.py
+!src/plugin_upload.py
+!src/recall.py
+!src/search_prompt.py
+!src/snapshot_exports.py
+!src/study_context.py
+!src/evidence_transfer.py

@@ -12,6 +12,7 @@
 
 # Exports accidentally placed outside data/.
 *.json
+!/src/ask_blueprint.json
 *.zip
 *.csv
 *.parquet

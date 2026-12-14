@@ -96,8 +96,8 @@ class MCPTests(unittest.TestCase):
 
         tools = self.rpc("tools/list", token=self.token()).json()["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "import_saved_reels", "list_saved_reels", "search_reels", "get_reel",
-            "get_reel_knowledge", "list_pending_reels",
+            "import_saved_reels", "import_reel_evidence", "list_saved_reels", "search_reels", "get_reel", "recall_reel", "record_feedback",
+            "get_reel_knowledge", "list_pending_reels", "get_reel_evidence", "save_insight", "get_saved_insights",
             "list_collections", "create_collection", "add_to_collection", "remove_from_collection",
         })
         upload = next(tool for tool in tools if tool["name"] == "import_saved_reels")
@@ -128,6 +128,47 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(self.tool(second, "list_saved_reels")["items"], [])
         self.assertEqual(self.tool(second, "search_reels", {"query": "python"})["items"], [])
         self.assertIsNone(self.tool(second, "get_reel", {"reel_id": "SampleA"})["reel"])
+
+    def test_compact_evidence_and_private_insights(self):
+        first, second = self.token(), self.token("other")
+        self.import_fixtures(first)
+        pack = self.tool(first, "get_reel_evidence", {"query": "python"})
+        self.assertEqual(pack["with_media_text"], 0)
+        self.assertEqual(pack["items"], [])
+        args = {"title": "Example", "body": "Synthetic note", "reel_ids": ["SampleA"]}
+        note = self.tool(first, "save_insight", args)
+        self.assertEqual(note, self.tool(first, "save_insight", args))
+        self.assertEqual(self.tool(first, "get_saved_insights")["items"], [note])
+        self.assertFalse(self.tool(second, "get_saved_insights")["items"])
+        response = self.rpc("tools/call", {"name": "save_insight", "arguments": args}, second)
+        self.assertTrue(response.json()["result"]["isError"])
+
+    def test_imported_clip_to_cited_answer(self):
+        first = self.token()
+        self.import_fixtures(first)
+        payload = {"format": "reelmind-evidence-v1", "items": [{
+            "reel_id": "SampleA", "transcript_text": "AI agents use tools", "ocr_text": "",
+            "segments": [{"text": "AI agents use tools", "start_s": 2, "end_s": 4}]}]}
+
+        def staged(client, url, path, hosts, **kwargs):
+            path.write_text(json.dumps(payload))
+
+        with patch("src.evidence_transfer.fetch_export", side_effect=staged):
+            summary = self.tool(first, "import_reel_evidence", {"files": FILES[:1]})
+        self.assertEqual(summary["added"], 1)
+        pack = self.tool(first, "get_reel_evidence", {"query": "AI agents"})
+        self.assertEqual(pack["items"][0]["at_s"], 2)
+        self.assertEqual(pack["items"][0]["url"], "https://www.instagram.com/reel/SampleA/")
+        self.assertEqual(self.tool(self.token("other"), "get_reel_evidence", {"query": "AI agents"})["items"], [])
+
+    def test_recall_feedback_is_private(self):
+        first, second = self.token(), self.token("other")
+        self.import_fixtures(first)
+        self.import_fixtures(second)
+        args = {"query": "my nickname"}
+        self.assertEqual(self.tool(first, "record_feedback", {**args, "reel_id": "SampleA", "vote": 1})["vote"], 1)
+        self.assertEqual(self.tool(first, "recall_reel", args)["items"][0]["reel_id"], "SampleA")
+        self.assertEqual(self.tool(second, "recall_reel", args)["items"], [])
 
     def test_personal_collections_keep_search_and_import_in_sync(self):
         first = self.token()
