@@ -29,6 +29,7 @@ def demo_attachment(request):
     if request.url.path == "/demo-posts.json":
         rows = [{"timestamp": 1700000000, "label_values": [
             {"label": "URL", "href": f"https://www.instagram.com/reel/{reel_id}/"},
+            {"label": "Caption", "value": "Binary search in Python" if reel_id == "DemoPython" else REELS[reel_id]},
         ]} for reel_id in REELS]
     elif request.url.path == "/demo-collections.json":
         rows = [{"label_values": [
@@ -57,6 +58,19 @@ async def walkthrough(session):
     reel_id = matches["items"][0]["reel_id"]
     print(f'Search for “python” found {reel_id} in “Python practice”.')
 
+    recalled = await call(session, "recall_reel", {"query": "guess the number"})
+    if not recalled["items"] or not recalled["items"][0]["evidence"]:
+        raise ValueError("Synthetic recall failed.")
+    print("Recovered the binary search example from an analogy and verified a caption was returned.")
+    pack = await call(session, "get_reel_evidence", {"query": "binary search"})
+    if not pack["items"] or pack["items"][0]["kind"] != "Caption":
+        raise ValueError("Expected a caption from the synthetic export.")
+    note = {"title": "Review", "body": "Practice binary search.", "reel_ids": [reel_id]}
+    await call(session, "save_insight", note)
+    notes = await call(session, "get_saved_insights")
+    if not notes["items"][0]["sources"]:
+        raise ValueError("Expected an insight with a source link.")
+    print("Verified compact caption evidence and a saved note with its source.")
     created = await call(session, "create_collection", {"name": "Weekend Lab"})
     collection_id = created["collection"]["collection_id"]
     await call(session, "add_to_collection", {"collection_id": collection_id, "reel_id": reel_id})

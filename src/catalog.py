@@ -65,6 +65,28 @@ CREATE TABLE IF NOT EXISTS reel_segments (
 );
 CREATE INDEX IF NOT EXISTS reel_segments_by_reel ON reel_segments (reel_id, start_s);
 CREATE INDEX IF NOT EXISTS collection_names ON collections (name_key);
+CREATE TABLE IF NOT EXISTS recall_version (
+    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO recall_version VALUES(1,0);
+CREATE TABLE IF NOT EXISTS recall_index_state (
+    id INTEGER PRIMARY KEY CHECK(id=1), concepts INTEGER, model TEXT
+);
+INSERT OR IGNORE INTO recall_index_state(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS recall_feedback (
+    query TEXT NOT NULL, reel_id INTEGER NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
+    vote INTEGER NOT NULL CHECK(vote IN (-1,1)), updated INTEGER NOT NULL,
+    PRIMARY KEY(query,reel_id)
+);
+CREATE INDEX IF NOT EXISTS recent_votes ON recall_feedback(vote, updated DESC);
+CREATE TABLE IF NOT EXISTS recall_vectors (
+    reel_id INTEGER PRIMARY KEY REFERENCES reels(id) ON DELETE CASCADE,
+    model TEXT NOT NULL, vectors BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recall_concepts (
+    reel_id INTEGER PRIMARY KEY REFERENCES reels(id) ON DELETE CASCADE,
+    labels TEXT NOT NULL, version INTEGER NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS reel_search USING fts5(terms);
 """
 
@@ -123,7 +145,7 @@ class Catalog:
             return [{**dict(row), "sources": json.loads(row["sources"]) if row["sources"] else []}
                     for row in rows]
 
-    def keep_idea(self, body, *, title=None, sources=()):
+    def keep_idea(self, body, *, title=None, sources=(), deduplicate=False):
         if not isinstance(body, str) or not 0 < len(body.strip()) <= 2000:
             raise CatalogError("Enter text of up to 2,000 characters.")
         if not isinstance(sources, (list, tuple)) or len(sources) > 6 or any(
@@ -139,6 +161,14 @@ class Catalog:
         body = body.strip()
         created_at = int(datetime.now(timezone.utc).timestamp())
         with self.connect() as db, db:
+            if deduplicate and title:
+                db.execute("BEGIN IMMEDIATE")
+                existing = db.execute("""
+                    SELECT id, created_at FROM ideas JOIN idea_discoveries ON idea_id=id
+                    WHERE body=? AND title=? AND sources=? LIMIT 1
+                """, (body, title.strip(), json.dumps(sources))).fetchone()
+                if existing:
+                    return {**dict(existing), "body": body, "title": title.strip(), "sources": list(sources)}
             row = db.execute("INSERT INTO ideas (body, created_at) VALUES (?, ?)", (body, created_at))
             if title is not None:
                 title = title.strip()
@@ -157,13 +187,13 @@ class Catalog:
             ).fetchone():
                 return None
             known_reels = dict(db.execute("SELECT shortcode, id FROM reels"))
-            db.executemany("""
+            changed_posts = db.executemany("""
                 INSERT INTO reels (shortcode, url, saved_timestamp) VALUES (?, ?, ?)
                 ON CONFLICT (shortcode) DO UPDATE SET
                     url = excluded.url, saved_timestamp = coalesce(excluded.saved_timestamp, reels.saved_timestamp)
                 WHERE reels.url <> excluded.url
                    OR (excluded.saved_timestamp IS NOT NULL AND reels.saved_timestamp IS NOT excluded.saved_timestamp)
-            """, ((post["shortcode"], post["url"], post["saved_timestamp"]) for post in posts))
+            """, ((post["shortcode"], post["url"], post["saved_timestamp"]) for post in posts)).rowcount
 
             source_keys = {}
             occurrences = Counter()
@@ -202,6 +232,8 @@ class Catalog:
             else:
                 for reel_id in sorted(dirty):
                     self.reindex(db, reel_id)
+            if changed_posts and not dirty:
+                db.execute("UPDATE recall_version SET revision=revision+1")
             if export_revision is not None:
                 db.execute("""
                     INSERT INTO export_imports (source_key, revision) VALUES (?, ?)
@@ -384,10 +416,16 @@ class Catalog:
 
     @staticmethod
     def reindex(db, reel_id=None):
+        db.execute("UPDATE recall_version SET revision=revision+1")
+        db.execute("UPDATE recall_index_state SET concepts=NULL, model=NULL")
         if reel_id is None:
+            db.execute("DELETE FROM recall_vectors")
+            db.execute("DELETE FROM recall_concepts")
             db.execute("DELETE FROM reel_search")
             condition, params = "", ()
         else:
+            db.execute("DELETE FROM recall_vectors WHERE reel_id = ?", (reel_id,))
+            db.execute("DELETE FROM recall_concepts WHERE reel_id = ?", (reel_id,))
             db.execute("DELETE FROM reel_search WHERE rowid = ?", (reel_id,))
             condition, params = "WHERE r.id = ?", (reel_id,)
         db.execute(f"""
@@ -447,7 +485,7 @@ class Catalog:
                     error = excluded.error,
                     updated_at = excluded.updated_at
             """, (reel_id, status, transcript_text, ocr_text, frame_count, duration_s, drive_id, error, updated_at))
-            if segments or status == "completed":
+            if segments or status in {"completed", "partial"}:
                 db.execute("DELETE FROM reel_segments WHERE reel_id = ?", (reel_id,))
                 if segments:
                     db.executemany(
@@ -455,6 +493,28 @@ class Catalog:
                         [(reel_id, float(s["start_s"]), float(s["end_s"]), s["text"]) for s in segments],
                     )
             self.reindex(db, reel_id)
+
+    def add_text_evidence(self, rows):
+        """Insert validated transfer rows atomically. Never replace existing evidence."""
+        imported = 0
+        with self.connect(create=True) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for item in rows:
+                reel = db.execute("SELECT id FROM reels WHERE shortcode=?", (item["reel_id"],)).fetchone()
+                if not reel:
+                    raise CatalogError("Import the corresponding Instagram saves first.")
+                rid = reel[0]
+                result = db.execute("""
+                    INSERT INTO reel_knowledge(reel_id,status,transcript_text,ocr_text,updated_at)
+                    VALUES(?, 'completed', ?, ?, unixepoch()) ON CONFLICT(reel_id) DO NOTHING
+                """, (rid, item["transcript_text"], item["ocr_text"]))
+                if not result.rowcount:
+                    continue
+                db.executemany("INSERT INTO reel_segments(reel_id,start_s,end_s,text) VALUES(?,?,?,?)",
+                               ((rid, s["start_s"], s["end_s"], s["text"]) for s in item["segments"]))
+                self.reindex(db, rid)
+                imported += 1
+        return {"added": imported, "skipped": len(rows)-imported}
 
     def get_knowledge(self, shortcodes):
         """Return metadata, caption, extracted transcript, OCR text, and timestamped segments."""
@@ -511,7 +571,7 @@ class Catalog:
         if include_failed:
             conditions.append("(k.status IS NULL OR k.status <> 'completed')")
         else:
-            conditions.append("k.reel_id IS NULL")
+            conditions.append("(k.reel_id IS NULL OR k.status = 'partial')")
         where = " AND ".join(conditions)
         with self.connect(create=True) as db:
             db.execute("BEGIN")

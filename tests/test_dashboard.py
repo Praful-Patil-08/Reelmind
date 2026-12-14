@@ -344,3 +344,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(fix_mojibake("Iâ€™ve found"), "I’ve found")
         self.assertEqual(fix_mojibake("Comment â€œdesignâ€\x9d"), "Comment “design”")
         self.assertEqual(fix_mojibake("Normal ASCII text"), "Normal ASCII text")
+
+    def test_matches_deduplicates_reels_with_matching_frames(self):
+        extra = Path(self.dashboard.raw) / "saved_posts.json"
+        existing = json.loads(extra.read_text(encoding="utf-8"))
+        existing.append({"timestamp": 1700200000, "label_values": [
+            {"label": "URL", "href": "https://www.instagram.com/reel/SampleDup/"},
+            {"label": "Caption", "value": "Different caption about AI agents and retrieval."},
+        ]})
+        extra.write_text(json.dumps(existing), encoding="utf-8")
+        self.dashboard.import_exports()
+        with patch.object(
+            self.dashboard.evidence,
+            "frame_fingerprint",
+            side_effect=lambda rid: {
+                "SampleDup": ("dhash", 0b10101010),
+                "SampleA": ("dhash", 0b10101011),  # 1-bit difference -> visual duplicate
+            }.get(rid),
+        ):
+            result = self.dashboard.matches(query="AI")
+        ids = [item["reel_id"] for item in result["items"]]
+        self.assertEqual(ids, ["SampleDup"])
+        self.assertEqual(result["total"], 1)

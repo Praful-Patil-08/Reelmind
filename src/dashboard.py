@@ -4,7 +4,7 @@ import json
 import os
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,15 +13,16 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from src.agent import AgentError, filter_relevant_reels, gemini_api_key, run_agent
-from src.catalog import LEARNING_CUES, CatalogError, local_catalog
-from src.extractor import ExtractionError, WhisperTranscriber, extract_one
-from src.media import MediaError
+from src.agent import AgentError, gemini_api_key, run_agent
+from src.catalog import CatalogError, local_catalog
+from src.extractor import WhisperTranscriber, extract_one
+from src.jobs import Jobs
 from src.parser import ExportError, default_exports, normalize_url, scan_exports
 from src.roadmap import is_roadmap_request, learning_steps, roadmap_topic
-from src.search_prompt import alternatives, interpret, matches_text, query_expression
+from src.search_prompt import interpret
+from src.recall import search, recall, feedback
 from src.snapshot_exports import import_daily_exports
-from src.study_context import EvidenceLibrary, REEL_ID, idea_matches
+from src.study_context import EvidenceLibrary, REEL_ID, fix_mojibake, frames_match, idea_matches
 
 
 ASSETS = Path(__file__).with_name("dashboard_web")
@@ -34,10 +35,8 @@ STATIC = {
     "/assets/curiosity.css": ("curiosity.css", "text/css; charset=utf-8"),
     "/assets/curiosity.js": ("curiosity.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8") for name in (
-        "study-pages", "study-common", "study-archive", "study-evidence", "study-prompt", "study-ask", "living-window",
+        "study-pages", "study-common", "study-archive", "study-evidence", "study-ideas", "study-prompt", "study-ask", "living-window",
     )},
-    "/assets/style.css": ("style.css", "text/css; charset=utf-8"),
-    "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/assets/icons.svg": ("icons.svg", "image/svg+xml"),
     "/assets/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
@@ -61,19 +60,6 @@ def search_context(value):
     if type(collection_id) is int and 0 < collection_id < 2**63:
         result["collection_id"] = collection_id
     return result
-
-
-def fix_mojibake(text):
-    if not text or ("â€" not in text and "Ã" not in text):
-        return text
-    for encoding in ("cp1252", "latin1"):
-        try:
-            return text.encode(encoding).decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            continue
-    for bad, good in (("â€œ", "“"), ("â€\x9d", "”"), ("â€™", "’"), ("â€˜", "‘"), ("â€“", "–"), ("â€”", "—"), ("â€", "”")):
-        text = text.replace(bad, good)
-    return text
 
 
 def excerpt(caption, query=None):
@@ -142,18 +128,45 @@ class Dashboard:
         self.collections_path = collections_path
         self.exports_dir = exports_dir
         self.cookies_path = cookies_path
+        folder = os.environ.get("REELMIND_MEDIA_DIR")
+        self.media_dir = Path(folder).expanduser().resolve() if folder else None
         self.evidence = EvidenceLibrary(evidence_dir or catalog.root.parent / "evidence")
         self.import_problem = None
         self._collections_revision = None
         self._daily_export_files = 0
         self._next_daily_check = 0
         self._import_lock = Lock()
-        self._analysis_lock = Lock()
-        self._analysis_jobs = {}
         self._analysis_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reelmind-analyze")
-        self._transcriber = WhisperTranscriber("base")
+        self._transcriber = WhisperTranscriber(os.environ.get("REELMIND_WHISPER_MODEL", "base").strip() or "base")
         with catalog.connect(create=True):
             pass
+
+        self._metrics_lock = Lock()
+        self._retrievals = deque(maxlen=500)
+        self._answers = Counter()
+        self._processing = deque(maxlen=500)
+        self.jobs = Jobs(catalog, self._analysis_pool, self._extract)
+
+    def metrics(self):
+        with self._metrics_lock:
+            times = sorted(ms for ms, _ in self._retrievals)
+            hits = sum(hit for _, hit in self._retrievals)
+            answers = dict(self._answers)
+            processing = list(self._processing)
+        stage_ms = {}
+        for name in ("probe", "download", "frames", "ocr", "speech", "total"):
+            values = sorted(row[name] for row, _ in processing if name in row)
+            if values:
+                stage_ms[name] = {"samples": len(values), "p50": values[(len(values)-1)//2],
+                                  "p95": values[(95*len(values)-1)//100]}
+        with self.catalog.connect() as db:
+            jobs = dict(db.execute("""SELECT state,count(*) FROM analysis_jobs GROUP BY state"""))
+            ratings = dict(db.execute("SELECT vote,count(*) FROM recall_feedback GROUP BY vote"))
+        return {"recall_requests": len(times), "cache_hits": hits, "answers": answers,
+                "jobs": jobs, "ratings": ratings, "analysis_ms": stage_ms,
+                "reused_media": sum(hit for _, hit in processing),
+                "retrieval_ms": {f"p{p}": times[(p * len(times) - 1) // 100] if times else None
+                                 for p in (50, 95, 99)}}
 
     def _resolve_cookies(self):
         if self.cookies_path is not None:
@@ -165,102 +178,93 @@ class Dashboard:
             candidate = Path(env_cookies).expanduser()
             if candidate.is_file():
                 return candidate
-        default_cookies = self.raw.parent / "private" / "cookies.txt"
-        return default_cookies if default_cookies.is_file() else None
+        for candidate in (self.raw.parent / "private" / "cookies.txt", Path.cwd() / "cookies.txt"):
+            if candidate.is_file():
+                return candidate
+        return None
 
-    @staticmethod
-    def _job_snapshot(job):
-        end = job.get("finished_at") or monotonic()
-        return {
-            "reel_id": job["reel_id"],
-            "status": job["status"],
-            "stage": job["stage"],
-            "message": job["message"],
-            "elapsed_s": round(max(0.0, end - job["started_at"]), 1),
-            "error": job.get("error"),
-        }
-
-    def _run_analysis_job(self, post):
-        reel_id = post["reel_id"]
-
-        def on_stage(stage, message):
-            with self._analysis_lock:
-                job = self._analysis_jobs.get(reel_id)
-                if job and job["status"] == "running":
-                    job["stage"] = stage
-                    job["message"] = message
-
-        try:
-            extract_one(
-                self.catalog,
-                post,
-                evidence_dir=self.evidence.root,
-                transcriber=self._transcriber,
-                cookies=self._resolve_cookies(),
-                on_stage=on_stage,
-            )
-        except (MediaError, ExtractionError, CatalogError, OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
-            message = str(exc) or "Reel analysis failed."
-            try:
-                self.catalog.save_knowledge(reel_id, status="failed", error=message)
-            except (CatalogError, OSError, sqlite3.Error):
-                pass
-            with self._analysis_lock:
-                job = self._analysis_jobs.get(reel_id)
-                if job:
-                    job["status"] = "failed"
-                    job["stage"] = "failed"
-                    job["message"] = message
-                    job["error"] = message
-                    job["finished_at"] = monotonic()
-            return
-
-        with self._analysis_lock:
-            job = self._analysis_jobs.get(reel_id)
-            if job:
-                job["status"] = "completed"
-                job["stage"] = "ready"
-                job["message"] = "Analysis is ready."
-                job["error"] = None
-                job["finished_at"] = monotonic()
+    def _extract(self, reel_id, on_stage):
+        options = {}
+        if self.media_dir:
+            clip = self.media_dir / f"{reel_id}.mp4"
+            if not REEL_ID.fullmatch(reel_id) or clip.is_symlink() or not clip.is_file():
+                raise FileNotFoundError("Missing local clip")
+            options["local_file"] = clip
+        result = extract_one(self.catalog, self.known_reel(reel_id), evidence_dir=self.evidence.root,
+                             transcriber=self._transcriber, cookies=None if options else self._resolve_cookies(),
+                             on_stage=on_stage, **options)
+        if result and "timings_ms" in result:
+            with self._metrics_lock:
+                self._processing.append((result["timings_ms"], result["reused"]))
+            if result["status"] == "partial":
+                raise ValueError("Partial evidence")
 
     def analysis_status(self, reel_id):
         if self.known_reel(reel_id) is None:
             return None
-        with self._analysis_lock:
-            job = self._analysis_jobs.get(reel_id)
-            if job is not None:
-                return self._job_snapshot(job)
-        state = self.evidence.report(reel_id)["state"]
-        if state == "ready":
-            return {"reel_id": reel_id, "status": "completed", "stage": "ready",
-                    "message": "Analysis is ready.", "elapsed_s": 0.0, "error": None}
-        return {"reel_id": reel_id, "status": "idle", "stage": "idle",
-                "message": "Analysis is needed for this reel.", "elapsed_s": 0.0, "error": None}
-
-    def start_analysis(self, reel_id):
-        post = self.known_reel(reel_id)
-        if post is None:
-            return None
+        job = self.jobs.status(reel_id)
+        if job and job["status"] in {"running", "paused"}:
+            return job
         if self.evidence.report(reel_id)["state"] == "ready":
             return {"reel_id": reel_id, "status": "completed", "stage": "ready",
                     "message": "Analysis is ready.", "elapsed_s": 0.0, "error": None}
-        with self._analysis_lock:
-            existing = self._analysis_jobs.get(reel_id)
-            if existing is not None and existing["status"] == "running":
-                return self._job_snapshot(existing)
-            job = {
-                "reel_id": reel_id,
-                "status": "running",
-                "stage": "queued",
-                "message": "Queued for analysis…",
-                "started_at": monotonic(),
-                "finished_at": None,
-                "error": None,
-            }
-            self._analysis_jobs[reel_id] = job
-            self._analysis_pool.submit(self._run_analysis_job, post)
-            return self._job_snapshot(job)
+        if job and job["status"] == "failed":
+            return job
+        return {"reel_id": reel_id, "status": "idle", "stage": "idle",
+                "message": "Analysis is needed for this reel.", "elapsed_s": 0.0, "error": None}
+
+    def start_analysis(self, reel_id, priority=1):
+        current = self.analysis_status(reel_id)
+        if current is None or current["status"] in {"completed", "running"}:
+            return current
+        if current["status"] == "paused":
+            self.jobs.control([reel_id], "resume")
+            self.jobs.control([reel_id], "prioritize")
+            return self.jobs.status(reel_id)
+        return self.jobs.enqueue(reel_id, priority)
+
+    def analyze_batch(self, ids, *, start=False, action="status"):
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 240 or any(
+            not isinstance(rid, str) or not REEL_ID.fullmatch(rid) for rid in ids
+        ):
+            raise CatalogError("Choose up to 240 saved reels.")
+        ids = list(dict.fromkeys(ids))
+        marks = ",".join("?" for _ in ids)
+        with self.catalog.connect() as db:
+            rows = db.execute(f"""SELECT r.shortcode, t.caption, j.state, j.finished FROM reels r
+                LEFT JOIN reel_captions t ON t.reel_id = r.id
+                LEFT JOIN analysis_jobs j ON r.shortcode = j.reel_id WHERE r.shortcode IN ({marks})""", ids).fetchall()
+        if len(rows) != len(ids):
+            raise CatalogError("Refresh the collection and try again.")
+        if action != "status":
+            if not isinstance(action, str):
+                raise CatalogError("Unknown analysis action.")
+            self.jobs.control(ids, action)
+            return self.analyze_batch(ids)
+        waiting = []
+        active = failed = ready = paused = 0
+        by_id = {row[0]: row for row in rows}
+        for rid in ids:
+            _, caption, state, finished = by_id[rid]
+            if state == "paused":
+                paused += 1
+            elif state and finished is None:
+                active += 1
+            elif self.evidence.ready(rid):
+                ready += 1
+            elif start:
+                waiting.append((len((caption or "").strip()) >= 80, rid))
+            elif state == "failed":
+                failed += 1
+        if waiting:
+            self.jobs.enqueue_many([rid for _, rid in sorted(waiting, key=lambda item: item[0])])
+        return {"total": len(ids), "ready": ready, "pending": active + len(waiting),
+                "paused": paused, "failed": failed}
+
+    def enrich(self, query):
+        page = recall(self.catalog, query, evidence=self.evidence, limit=12)
+        candidates = [item for item in page["items"] if item["needs_analysis"] and item["vote"] >= 0]
+        return {"jobs": [self.start_analysis(item["reel_id"], priority=0) for item in candidates[:8]]}
 
     def import_exports(self, *, only_if_changed=False):
         with self._import_lock:
@@ -317,37 +321,25 @@ class Dashboard:
             page = self.catalog.browse(reel_id=link[0], **filters)
             return {**page, "search": {"topic": "the Instagram link", "learning": False, "related": False}}
 
-        words, learning = interpret(query)
-        if not words:
-            raise CatalogError("Tell ReelMind what you want to find, such as AI agents or video editing.")
-        topic = " ".join(words)
-        groups = tuple(dict.fromkeys(alternatives(word) for word in words))
-        page = self.catalog.browse(match=query_expression(groups, " AND "), learning=learning, **filters)
-        related = False
-        if not page["total"] and len(groups) > 1:
-            focused = tuple(group for group in groups if "artificial intelligence" not in group) or groups
-            page = self.catalog.browse(match=query_expression(focused, " OR "), learning=learning, **filters)
-            related = bool(page["total"])
+        page = search(self.catalog, query, **filters)
+        for item in page["items"]:
+            item["caption"] = fix_mojibake(item["caption"])
 
+        seen_frames = []
+        deduped = []
         for item in page["items"]:
-            if item.get("caption"):
-                item["caption"] = fix_mojibake(item["caption"])
-            caption = item["caption"] or ""
-            cue = next((word for word in LEARNING_CUES if word in caption.casefold()), None) if learning else None
-            if matches_text(groups, caption):
-                item["match_reason"] = f"Caption match, mentions {cue}" if cue else "Caption match"
-                item["_field_rank"] = 0
-            elif matches_text(groups, " ".join(item["collections"])):
-                item["match_reason"] = "Collection name match"
-                item["_field_rank"] = 0
-            else:
-                item["match_reason"] = "Indexed metadata match"
-                item["_field_rank"] = 1
-        if not learning:
-            page["items"].sort(key=lambda it: it.get("_field_rank", 1))
-        for item in page["items"]:
-            item.pop("_field_rank", None)
-        return {**page, "search": {"topic": topic, "learning": learning, "related": related}}
+            fp = self.evidence.frame_fingerprint(item["reel_id"])
+            if fp is not None and any(frames_match(fp, kept) for kept in seen_frames):
+                continue
+            if fp is not None:
+                seen_frames.append(fp)
+            deduped.append(item)
+        removed = len(page["items"]) - len(deduped)
+        if removed:
+            page["items"] = deduped
+            page["total"] = max(len(deduped), (page.get("total") or 0) - removed)
+
+        return page
 
     def roadmap(self, prompt, context):
         scope = search_context(context)
@@ -425,9 +417,9 @@ class Dashboard:
         if is_roadmap_request(prompt):
             return self.roadmap(prompt, context)
 
-        return self.archive_search(prompt, today)
+        return self.archive_search(prompt, today, snapshot=True)
 
-    def archive_search(self, prompt, today=None, *, collection_id=None):
+    def archive_search(self, prompt, today=None, *, collection_id=None, snapshot=False):
         prompt = prompt.strip().rstrip("?").strip()
         filters = {"collection_id": collection_id} if collection_id is not None else {}
         collection = re.search(r"(?:^|\s)in (?:my |the )?collection\s+(.+)$", prompt, re.I)
@@ -445,15 +437,9 @@ class Dashboard:
             filters["query"] = clean_name(prompt)
         page = self.posts(**filters)
         search = page.get("search")
-        if search and filters.get("query") and search.get("topic") != "the Instagram link" and page["items"] and gemini_api_key():
-            candidates = self.matches(**filters, limit=24)["items"]
-            filtered = filter_relevant_reels(search["topic"], candidates, self.catalog, self.evidence)
-            for item in filtered:
-                item["caption"] = excerpt(item["caption"], search["topic"])
-            page["items"] = filtered
-            page["total"] = len(filtered)
-            page["captioned"] = sum(bool(item.get("caption")) for item in filtered)
-            page["next_offset"] = None
+        if snapshot and 12 < page["total"] <= 240:
+            # Freeze the ranked result set before analysis changes the search index.
+            page = self.posts(**filters, limit=240)
         count = page["total"]
         title = f"{count:,} {'match' if count == 1 else 'matches'}" if filters else "Latest saves"
         scope = f" in “{name}”" if name else ""
@@ -461,10 +447,10 @@ class Dashboard:
             topic = search["topic"]
             if not count:
                 title = "No close matches"
-                summary = f'The indexed captions, collections, and post IDs returned no match for “{topic}”{scope}. Try a shorter topic or another collection.'
+                summary = f'No saved posts matched “{topic}”{scope}. Try a shorter topic or another collection.'
             elif search["related"]:
                 title = "Related results"
-                summary = f'Found {count:,} posts matching some of the terms in “{topic}”{scope}. Check the captions below for a fit.'
+                summary = f'Found {count:,} posts related to “{topic}”{scope}.'
             else:
                 unit = "saved post" if count == 1 else "saved posts"
                 summary = f'Found {count:,} {unit} matching “{topic}”{scope} in your library.'
@@ -472,8 +458,6 @@ class Dashboard:
                 if names and not name:
                     examples = ", ".join(f'“{group}”' for group, _ in names.most_common(2))
                     summary += f" The first results include {examples}."
-            if count and search["learning"]:
-                summary += " Captions that mention tutorials, beginner material, or walkthroughs appear first."
         elif dates:
             summary = f'{count:,} saved posts{scope} in that date range. {page["captioned"]:,} have a caption available.'
         else:
@@ -498,11 +482,13 @@ class Dashboard:
             return self.archive_search(prompt, collection_id=collection)
         if scope == "observatory":
             ids = data.get("reel_ids", [])
-            if not isinstance(ids, list) or len(ids) > 60 or any(
+            if not isinstance(ids, list) or len(ids) > 240 or any(
                 not isinstance(reel_id, str) or not REEL_ID.fullmatch(reel_id) for reel_id in ids
             ):
-                raise CatalogError("Choose up to 60 retrieved reels.")
-            posts = [post for reel_id in dict.fromkeys(ids) if (post := self.known_reel(reel_id))]
+                raise CatalogError("Choose up to 240 retrieved reels.")
+            ids = list(dict.fromkeys(ids))
+            posts = [post for start in range(0, len(ids), 20)
+                     for post in self.catalog.get_knowledge(ids[start:start+20])]
             return self.evidence.ask(prompt, posts)
         if scope == "ideas":
             save = re.fullmatch(r"(?:note|(?:save|keep|add|take)(?: (?:a|this))? note)\s*:\s*(.+)", prompt, re.I | re.S)
@@ -536,18 +522,11 @@ class Dashboard:
         if scope == "ideas" and re.fullmatch(r"(?:note|(?:save|keep|add|take)(?: (?:a|this))? note)\s*:\s*(.+)", prompt, re.I | re.S):
             return {"mode": "fallback", "result": self.scoped_prompt(data)}
 
-        if not gemini_api_key():
-            if scope == "homepage":
-                result = self.ask(prompt, context=data.get("filters"))
-            else:
-                result = self.scoped_prompt(data)
-            return {"mode": "fallback", "result": result}
-
         raw_ids = data.get("reel_ids") or []
-        if not isinstance(raw_ids, list) or len(raw_ids) > 60 or any(
+        if not isinstance(raw_ids, list) or len(raw_ids) > 240 or any(
             not isinstance(rid, str) or not REEL_ID.fullmatch(rid) for rid in raw_ids
         ):
-            raise CatalogError("Choose up to 60 retrieved reels.")
+            raise CatalogError("Choose up to 240 retrieved reels.")
         collection_id = data.get("collection_id")
         if collection_id is not None and (type(collection_id) is not int or collection_id < 1):
             raise CatalogError("Choose a valid collection.")
@@ -555,23 +534,48 @@ class Dashboard:
         filters = search_context(data.get("filters"))
         reel_ids = list(dict.fromkeys(raw_ids))
         if scope == "observatory" and filters and len(reel_ids) != 1 and not data.get("curated"):
-            full_ids = [item["reel_id"] for item in self.matches(**filters, limit=60)["items"]]
+            full_ids = [item["reel_id"] for item in self.matches(**filters, limit=240)["items"]]
             if full_ids:
-                reel_ids = list(dict.fromkeys([*reel_ids, *full_ids]))[:60]
+                reel_ids = list(dict.fromkeys([*reel_ids, *full_ids]))[:240]
 
-        return run_agent(
-            self.catalog,
-            self.evidence,
-            prompt=prompt,
-            scope=scope,
-            reel_ids=reel_ids,
-            collection_id=collection_id,
-            filters=filters,
-            history=data.get("history") if isinstance(data.get("history"), list) else None,
-        )
+        if scope == "observatory" and reel_ids:
+            is_batch_order = re.fullmatch(
+                r"(?:please\s+)?(?:analyze|analyse|prepare|process|extract|scan)\s+"
+                r"(?:all(?:\s+(?:of\s+)?(?:these|those|the|my))?|these|those|them)"
+                r"(?:\s+\d+)?(?:\s+(?:reels|posts|videos))?(?:\s+in parallel)?[.!]?",
+                re.split(r",\s*(?:and\s+)?then\b", prompt.strip(), maxsplit=1, flags=re.I)[0], re.I,
+            )
+            if is_batch_order:
+                batch = self.analyze_batch(reel_ids[:240], start=True)
+                return {"mode": "batch_analysis", "reel_ids": reel_ids[:240], **batch}
+        if not gemini_api_key():
+            if scope == "homepage":
+                result = self.ask(prompt, context=data.get("filters"))
+            else:
+                result = self.scoped_prompt(data)
+            return {"mode": "fallback", "missing_api_key": True, "result": result}
+
+        try:
+            return run_agent(
+                self.catalog, self.evidence, prompt=prompt, scope=scope, reel_ids=reel_ids,
+                collection_id=collection_id or filters.get("collection_id"), filters=filters,
+                history=data.get("history") if isinstance(data.get("history"), list) else None,
+                grounded=True,
+            )
+        except (AgentError, ValueError, TypeError, AttributeError, OverflowError):
+            if scope in {"homepage", "archive"}:
+                filters.pop("query", None)
+                if collection_id:
+                    filters["collection_id"] = collection_id
+                page = recall(self.catalog, prompt, evidence=self.evidence, **filters)
+                result = {**page, "kind": "posts", "summary": "Local matches only. AI answer unavailable.",
+                          "filters": {**filters, "query": prompt}}
+            else:
+                result = self.scoped_prompt(data)
+            return {"mode": "fallback", "model_unavailable": True, "result": result}
 
 
-def make_handler(dashboard):
+def make_handler(dashboard, *, extra_hosts=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format, *args):
             pass  # Requests can contain private search terms.
@@ -591,13 +595,19 @@ def make_handler(dashboard):
 
         def dispatch(self, post=False):
             port = self.server.server_port
-            hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *(f"{h}:{port}" for h in (extra_hosts or ()))}
             origin = self.headers.get("Origin")
             if self.headers.get("Host") not in hosts or (origin and origin not in {f"http://{host}" for host in hosts}):
                 self.send_json({"error": "Open ReelMind from the local address printed in the terminal."}, 403)
                 return
             try:
                 path = urlsplit(self.path)
+                if not post and path.path == "/recall":
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if not post and path.path in STATIC:
                     file, mime = STATIC[path.path]
                     self.send_data(200, (ASSETS / file).read_bytes(), mime)
@@ -613,6 +623,23 @@ def make_handler(dashboard):
                         dashboard.refresh_linked_exports()
                         self.send_json(dashboard.ask(data["prompt"], context=data.get("context")))
                         return
+                    if path.path == "/api/recall":
+                        dashboard.refresh_linked_exports()
+                        filters = search_context(data.get("filters"))
+                        filters.pop("query", None)
+                        result = recall(dashboard.catalog, data.get("query"), evidence=dashboard.evidence,
+                                        limit=8, **filters)
+                        stats = result["search"]
+                        with dashboard._metrics_lock:
+                            dashboard._retrievals.append((stats["elapsed_ms"], stats["cache_hit"]))
+                        self.send_json(result)
+                        return
+                    if path.path == "/api/enrich":
+                        self.send_json(dashboard.enrich(data.get("query")), 202)
+                        return
+                    if path.path == "/api/feedback":
+                        self.send_json(feedback(dashboard.catalog, data.get("query"), data.get("reel_id"), data.get("vote")))
+                        return
                     if path.path == "/api/import":
                         self.send_json(dashboard.import_exports())
                         return
@@ -624,12 +651,19 @@ def make_handler(dashboard):
                     if path.path == "/api/agent":
                         if data.get("scope") in {"homepage", "archive"}:
                             dashboard.refresh_linked_exports()
-                        self.send_json(dashboard.agent_ask(data))
+                        result = dashboard.agent_ask(data)
+                        with dashboard._metrics_lock:
+                            dashboard._answers[result.get("status", "local")] += 1
+                        self.send_json(result)
                         return
                     if path.path == "/api/ideas":
                         self.send_json(dashboard.catalog.keep_idea(
                             data.get("body"), title=data.get("title"), sources=data.get("sources", []),
                         ), 201)
+                        return
+                    if path.path == "/api/analyze/batch":
+                        self.send_json(dashboard.analyze_batch(data.get("reel_ids"), start=data.get("start") is True,
+                                                                 action=data.get("action", "status")))
                         return
                     if path.path == "/api/analyze":
                         reel = dashboard.known_reel(data.get("reel_id"))
@@ -675,6 +709,9 @@ def make_handler(dashboard):
                         return
                     if path.path in {"/api/state", "/api/posts", "/api/collections"}:
                         dashboard.refresh_linked_exports()
+                    if path.path == "/api/metrics":
+                        self.send_json(dashboard.metrics())
+                        return
                     if path.path == "/api/state":
                         self.send_json(dashboard.state())
                         return
@@ -712,7 +749,19 @@ def make_handler(dashboard):
     return Handler
 
 
-def serve_dashboard(raw, catalog_dir, port, *, collections_path=None, exports_dir=None, evidence_dir=None):
+def _local_lan_ip():
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
+def serve_dashboard(raw, catalog_dir, port, *, collections_path=None, exports_dir=None, evidence_dir=None, lan=False):
     dashboard = Dashboard(local_catalog(catalog_dir), raw, collections_path=collections_path,
                           exports_dir=exports_dir, evidence_dir=evidence_dir)
     if exports_dir is not None or default_exports(raw, collections_path):
@@ -720,9 +769,13 @@ def serve_dashboard(raw, catalog_dir, port, *, collections_path=None, exports_di
             dashboard.import_exports()
         except (CatalogError, ExportError, OSError, sqlite3.Error, ValueError, RecursionError):
             dashboard.import_problem = "The exports could not be refreshed. The existing catalog is still available."
-    with ThreadingHTTPServer(("127.0.0.1", port), make_handler(dashboard)) as server:
-        dashboard._analysis_pool.submit(dashboard._transcriber.warmup)
+    bind_host = "0.0.0.0" if lan else "127.0.0.1"
+    lan_ip = _local_lan_ip() if lan else None
+    extra_hosts = [lan_ip] if lan_ip else []
+    with ThreadingHTTPServer((bind_host, port), make_handler(dashboard, extra_hosts=extra_hosts)) as server:
         print(f"ReelMind dashboard: http://127.0.0.1:{server.server_port}", flush=True)
+        if lan_ip:
+            print(f"ReelMind Wi-Fi URL (for your phone): http://{lan_ip}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

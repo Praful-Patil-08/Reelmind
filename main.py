@@ -151,15 +151,9 @@ def extract_command(cli, args, collections_path=None, exports_dir=None, evidence
         max_frames=args.max_frames,
     )
     ok = sum(1 for item in results if item["status"] == "completed")
-    failed = len(results) - ok
-    print(f"Processed {len(results)} reel(s): {ok} completed, {failed} failed.")
-    for item in results:
-        if item["status"] == "completed":
-            print(f"  {item['reel_id']}: {item['frames']} frame(s), "
-                  f"{item['segments']} speech segment(s) [{item['speech_status']}], "
-                  f"OCR [{item['ocr_status']}]")
-        else:
-            print(f"  {item['reel_id']}: failed ({item['error']})")
+    partial = sum(item["status"] == "partial" for item in results)
+    failed = len(results) - ok - partial
+    print(f"Processed {len(results)} reel(s): {ok} completed, {partial} partial, {failed} failed.")
     return 0 if ok or not failed else 1
 
 
@@ -170,9 +164,12 @@ def main(argv=None):
     scan.add_argument("exports", nargs="*", type=Path, help="JSON files to scan in place of the default exports")
     demo = commands.add_parser("demo", help="try the MCP tools locally using synthetic data")
     demo.add_argument("--interactive", action="store_true", help="open the demo prompt even with piped input")
+    commands.add_parser("benchmark", help="compare retrieval on synthetic records")
+    commands.add_parser("showcase", help="serve the synthetic Recall demo on localhost")
     commands.add_parser("mcp", help="serve the local ReelMind tools over stdio for Codex")
     dashboard = commands.add_parser("dashboard", help="open the local saved-post dashboard")
     dashboard.add_argument("--port", type=int, default=8765, help="local port (default: 8765)")
+    dashboard.add_argument("--lan", action="store_true", help="bind to local Wi-Fi so your phone can open it")
 
     download = commands.add_parser("download", help="archive one selected reel in Google Drive")
     download.add_argument("--shortcode", required=True, help="post shortcode from your export")
@@ -198,6 +195,15 @@ def main(argv=None):
     exports_dir = Path(linked_exports).expanduser() if linked_exports else None
     linked_evidence = os.environ.get("REELMIND_ANALYSIS_DIR")
     evidence_dir = Path(linked_evidence).expanduser() if linked_evidence else None
+    if args.command == "benchmark":
+        from src.benchmark import run
+        run()
+        return 0
+    if args.command == "showcase":
+        import uvicorn
+        uvicorn.run("src.showcase:app", host="127.0.0.1", port=int(os.getenv("PORT", "8770")),
+                    access_log=False)
+        return 0
     if args.command == "scan":
         return scan_command(cli, args.exports, collections_path)
     if args.command == "dashboard":
@@ -205,7 +211,8 @@ def main(argv=None):
 
         try:
             serve_dashboard(RAW, MANIFEST.parent / "codex", args.port,
-                            collections_path=collections_path, exports_dir=exports_dir, evidence_dir=evidence_dir)
+                            collections_path=collections_path, exports_dir=exports_dir,
+                            evidence_dir=evidence_dir, lan=args.lan)
         except OSError:
             cli.error("Could not start the dashboard. Try another local port.")
         return 0
