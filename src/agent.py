@@ -8,8 +8,9 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from src.search_prompt import alternatives, interpret, query_expression
-from src.study_context import idea_matches
+from src.recall import search
+from src.grounding import Ledger, INSTRUCTIONS
+from src.study_context import clean_ocr_text, fix_mojibake, idea_matches
 
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -158,9 +159,32 @@ class AgentError(RuntimeError):
     pass
 
 
+def _read_dotenv_key(name="GEMINI_API_KEY"):
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == name:
+            return value.strip().strip('"').strip("'")
+    return ""
+
+
 def gemini_api_key(explicit=None):
-    key = explicit if explicit is not None else os.environ.get("GEMINI_API_KEY", "")
-    return key.strip() or None
+    if explicit is not None:
+        return explicit.strip() or None
+    if "GEMINI_API_KEY" in os.environ and not os.environ["GEMINI_API_KEY"].strip():
+        return None
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.environ[name] if name in os.environ else _read_dotenv_key(name)
+        if val.strip():
+            return val.strip()
+    return None
 
 
 def _ssl_context():
@@ -201,25 +225,17 @@ def _call_gemini(payload, *, api_key, model=DEFAULT_MODEL, timeout=45):
         raise AgentError("Received an invalid JSON response from Gemini.") from exc
 
 
-def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, curated_state=None):
+def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, curated_state=None, ledger=None):
     args = args if isinstance(args, dict) else {}
 
     if name == "search_reels":
         raw_query = str(args.get("query", "")).strip()
         limit = max(1, min(int(args.get("limit") or 12), 20))
         collection_id = args.get("collection_id")
-        filters = {"limit": limit}
+        filters = {"limit": limit, "saved_after": args.get("saved_after"), "saved_before": args.get("saved_before")}
         if isinstance(collection_id, int) and collection_id > 0:
             filters["collection_id"] = collection_id
-        words, learning = interpret(raw_query)
-        if words:
-            groups = tuple(dict.fromkeys(alternatives(w) for w in words))
-            page = catalog.browse(match=query_expression(groups, " AND "), learning=learning, **filters)
-            if not page["total"] and len(groups) > 1:
-                page = catalog.browse(match=query_expression(groups, " OR "), learning=learning, **filters)
-        else:
-            page = catalog.browse(**filters)
-
+        page = search(catalog, raw_query, **filters) if raw_query else catalog.browse(**filters)
         items = []
         for item in page["items"]:
             sources_map.setdefault(item["reel_id"], {
@@ -231,14 +247,14 @@ def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, cu
             items.append({
                 "reel_id": item["reel_id"],
                 "url": item["url"],
-                "caption": (item.get("caption") or "")[:400],
+                "caption": fix_mojibake(item.get("caption") or "")[:400],
                 "collections": item.get("collections", []),
             })
         return {"total": page["total"], "items": items}
 
     if name == "get_reel_knowledge":
         raw_ids = args.get("reel_ids") or []
-        reel_ids = list(dict.fromkeys(str(rid) for rid in raw_ids if isinstance(rid, str)))[:60]
+        reel_ids = list(dict.fromkeys(str(rid) for rid in raw_ids if isinstance(rid, str)))[:240]
         compact = len(reel_ids) > 12
         rows = []
         for start in range(0, len(reel_ids), 20):
@@ -246,16 +262,17 @@ def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, cu
         enriched = []
         for row in rows:
             rid = row["reel_id"]
+            clean_caption = fix_mojibake(row.get("caption") or "")
             sources_map.setdefault(rid, {
                 "reel_id": rid,
                 "url": row["url"],
-                "caption": (row.get("caption") or "")[:220],
+                "caption": clean_caption[:220],
                 "collections": row.get("collections", []),
             })
             report = evidence.report(rid)
             k = row["knowledge"]
             segments = report.get("segments") or k.get("segments") or []
-            ocr = report.get("ocr") or k.get("ocr_text") or ""
+            ocr = clean_ocr_text(report.get("ocr") or k.get("ocr_text") or "")
             state = report.get("state")
             if state == "needed" and not segments and not ocr:
                 missing_set.add(rid)
@@ -263,11 +280,17 @@ def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, cu
                 "reel_id": rid,
                 "url": row["url"],
                 "collections": row.get("collections", []),
-                "caption": (row.get("caption") or "")[:320 if compact else 600],
+                "caption": clean_caption[:320 if compact else 600],
                 "evidence_state": state,
                 "ocr_text": ocr[:240 if compact else 1200],
             }
-            if compact:
+            if ledger is not None:
+                ledger.add(entry, row, report)
+                if compact:
+                    entry = {"reel_id": rid, "evidence": entry["evidence"][:1], "evidence_state": state}
+            elif not segments and k.get("transcript_text"):
+                entry["spoken_words"] = k["transcript_text"][:1200]
+            elif compact:
                 entry["spoken_words"] = " ".join(s.get("text", "") for s in segments)[:260]
             else:
                 entry["segments"] = segments[:25]
@@ -307,13 +330,13 @@ def _execute_tool(name, args, catalog, evidence, *, sources_map, missing_set, cu
     return {"error": f"Unknown tool: {name}"}
 
 
-def _preload_context(catalog, evidence, *, scope, reel_ids, collection_id, sources_map, missing_set):
+def _preload_context(catalog, evidence, *, scope, reel_ids, collection_id, sources_map, missing_set, ledger=None):
     """Preload active page data locally so Gemini can often answer in 1 round-trip."""
     if scope == "observatory" and reel_ids:
         return {
             "preloaded_reel_knowledge": _execute_tool(
-                "get_reel_knowledge", {"reel_ids": reel_ids[:60]}, catalog, evidence,
-                sources_map=sources_map, missing_set=missing_set,
+                "get_reel_knowledge", {"reel_ids": reel_ids[:240]}, catalog, evidence,
+                sources_map=sources_map, missing_set=missing_set, ledger=ledger,
             )
         }
     if scope == "ideas":
@@ -352,7 +375,7 @@ def _build_context_note(*, scope, reel_ids=None, collection_id=None, filters=Non
 
 
 def run_agent(catalog, evidence, *, prompt, scope="homepage", reel_ids=None, collection_id=None,
-              filters=None, history=None, api_key=None, model=None, max_steps=5, caller=None):
+              filters=None, history=None, api_key=None, model=None, max_steps=5, caller=None, grounded=False):
     """Run a bounded Gemini tool-calling loop over the local ReelMind catalog and evidence."""
     key = gemini_api_key(api_key)
     if not key:
@@ -371,10 +394,15 @@ def run_agent(catalog, evidence, *, prompt, scope="homepage", reel_ids=None, col
     missing_set = set()
     tools_used = []
     curated_state = {"ids": None}
+    ledger = Ledger(prompt) if grounded else None
     preloaded = _preload_context(
         catalog, evidence, scope=scope, reel_ids=reel_ids, collection_id=collection_id,
-        sources_map=sources_map, missing_set=missing_set,
+        sources_map=sources_map, missing_set=missing_set, ledger=ledger,
     )
+
+    if grounded and preloaded:
+        name = {"observatory": "get_reel_knowledge", "ideas": "list_ideas", "archive": "search_reels"}[scope]
+        ledger.attach(name, next(iter(preloaded.values())))
 
     context_note = _build_context_note(
         scope=scope, reel_ids=reel_ids, collection_id=collection_id, filters=filters, preloaded=preloaded,
@@ -382,7 +410,7 @@ def run_agent(catalog, evidence, *, prompt, scope="homepage", reel_ids=None, col
     contents.append({"role": "user", "parts": [{"text": f"[{context_note}]\n\nUser question: {prompt}"}]})
 
     blueprint = load_blueprint()
-    system_text = build_system_instruction(blueprint)
+    system_text = build_system_instruction(blueprint) + (INSTRUCTIONS if grounded else "")
     generation_config = blueprint.get("generation") or {}
 
     for _step in range(max_steps):
@@ -393,6 +421,8 @@ def run_agent(catalog, evidence, *, prompt, scope="homepage", reel_ids=None, col
         }
         if generation_config:
             payload["generationConfig"] = generation_config
+        if len(json.dumps(payload, ensure_ascii=False)) > 160000:
+            raise AgentError("Evidence exceeds the context budget.")
         response = call_fn(payload, api_key=key, model=model_name)
         candidates = response.get("candidates") or []
         if not candidates:
@@ -416,19 +446,54 @@ def run_agent(catalog, evidence, *, prompt, scope="homepage", reel_ids=None, col
                 "missing": sorted(missing_set),
                 "tools_used": tools_used,
             }
+            if grounded:
+                def sanitize(value):
+                    return _sanitize_answer(value, known_ids=known_ids, blueprint=blueprint)
+
+                out.update(ledger.resolve(text, sanitize))
+                cited = {claim["source"].get("reel_id") for claim in out["claims"]}
+                if not cited:
+                    out["excerpts"] = list(ledger.entries.values())[:3]
+                out["sources"] = [source for rid, source in sources_map.items() if rid in cited]
             if curated_state["ids"] is not None:
                 out["curated_reels"] = [sources_map[rid] for rid in curated_state["ids"] if rid in sources_map]
             return out
 
         contents.append({"role": "model", "parts": parts})
         response_parts = []
+        if len(tools_used) + len(function_calls) > 8:
+            raise AgentError("Tool call budget exhausted.")
         for fc in function_calls:
+            if not isinstance(fc, dict) or not isinstance(fc.get("args", {}), dict):
+                raise AgentError("Invalid tool request.")
             tool_name = fc.get("name", "")
+            args = dict(fc.get("args", {}))
+            if tool_name not in {tool["name"] for tool in TOOL_DECLARATIONS}:
+                raise AgentError("Unknown tool.")
+            if grounded:
+                if scope == "ideas" and tool_name != "list_ideas":
+                    raise AgentError("Choose a notes tool.")
+                if scope != "ideas" and tool_name == "list_ideas":
+                    raise AgentError("Open Ideas to read notes.")
+                if scope == "observatory" and tool_name not in {"get_reel_knowledge", "filter_observatory_reels"}:
+                    raise AgentError("Choose a tool for the selected reels.")
+                if tool_name == "get_reel_knowledge":
+                    ids = args.get("reel_ids")
+                    if not isinstance(ids, list) or not all(isinstance(rid, str) and rid in sources_map for rid in ids):
+                        raise AgentError("Retrieve reels before reading their evidence.")
+                if tool_name == "search_reels":
+                    if collection_id:
+                        args["collection_id"] = collection_id
+                    for field in ("saved_after", "saved_before"):
+                        if (filters or {}).get(field):
+                            args[field] = filters[field]
             tools_used.append(tool_name)
             result = _execute_tool(
-                tool_name, fc.get("args", {}), catalog, evidence,
-                sources_map=sources_map, missing_set=missing_set, curated_state=curated_state,
+                tool_name, args, catalog, evidence,
+                sources_map=sources_map, missing_set=missing_set, curated_state=curated_state, ledger=ledger,
             )
+            if grounded:
+                ledger.attach(tool_name, result)
             response_parts.append({
                 "functionResponse": {
                     "name": tool_name,

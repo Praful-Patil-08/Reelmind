@@ -128,7 +128,7 @@ class AgentTests(unittest.TestCase):
             )
 
     def test_dashboard_agent_ask_falls_back_without_api_key_and_uses_agent_with_key(self):
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {}, clear=True), patch("src.agent._read_dotenv_key", return_value=""):
             fallback = self.dashboard.agent_ask({
                 "scope": "observatory",
                 "prompt": "What does it say about max_steps?",
@@ -329,6 +329,23 @@ class AgentTests(unittest.TestCase):
                 })
         passed_ids = mocked.call_args.kwargs["reel_ids"]
         self.assertEqual(set(passed_ids), {"ReelOne", "ReelTwo"})
+
+    def test_dashboard_agent_ask_routes_batch_analyze_order_without_llm(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch("src.dashboard.run_agent") as mocked_agent, \
+                 patch.object(self.dashboard, "analyze_batch", return_value={
+                     "total": 2, "ready": 1, "pending": 1, "failed": 0,
+                 }) as mocked_batch:
+                result = self.dashboard.agent_ask({
+                    "scope": "observatory",
+                    "prompt": "Analyze all the 2 reels in parallel, and then I will query on it.",
+                    "reel_ids": ["ReelOne", "ReelTwo"],
+                })
+        mocked_agent.assert_not_called()
+        mocked_batch.assert_called_once_with(["ReelOne", "ReelTwo"], start=True)
+        self.assertEqual(result["mode"], "batch_analysis")
+        self.assertEqual(result["ready"], 1)
+        self.assertEqual(result["pending"], 1)
 
 
 if __name__ == "__main__":

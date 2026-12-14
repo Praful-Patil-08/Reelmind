@@ -1,9 +1,13 @@
 """Read private analysis artifacts and retrieve evidence for scoped inquiries."""
 
+import hashlib
 import json
 import math
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from functools import lru_cache
 
 from src.catalog import CatalogError
 from src.parser import normalize_url
@@ -49,9 +53,47 @@ def frame_type(name, data):
     return None
 
 
+def clean_ocr_text(text):
+    """Filter out garbled OCR lines/fragments while preserving readable on-screen text."""
+    if not isinstance(text, str):
+        return ""
+    kept_lines = []
+    for raw_line in text.splitlines():
+        line = re.sub(r"[—–\-_]{3,}", " ", raw_line).strip()
+        if not line:
+            continue
+        tokens = re.findall(r"[A-Za-z0-9]+", line)
+        if not tokens:
+            continue
+        real_words = [tok for tok in tokens if len(tok) >= 3 and any(ch.isalpha() for ch in tok)]
+        if len(real_words) >= 2 and (len(real_words) / len(tokens)) >= 0.45:
+            kept_lines.append(" ".join(line.split()))
+        elif len(real_words) == 1 and len(tokens) == 1 and len(real_words[0]) >= 4:
+            kept_lines.append(real_words[0])
+    cleaned = "\n".join(kept_lines).strip()
+    all_tokens = re.findall(r"[A-Za-z0-9]+", cleaned)
+    all_real = [tok for tok in all_tokens if len(tok) >= 3 and any(ch.isalpha() for ch in tok)]
+    if len(all_real) < 2:
+        return ""
+    return cleaned
+
+
 class EvidenceLibrary:
     def __init__(self, root):
         self.root = Path(root)
+        self._fp_cache = {}
+
+    def ready(self, reel_id):
+        """Avoid decoding all completed transcripts on every status poll."""
+        try:
+            stat = report_path(self.root, reel_id, "analysis.json").stat()
+        except OSError:
+            return False
+        return self._ready_at(reel_id, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+    @lru_cache(maxsize=512)
+    def _ready_at(self, reel_id, inode, modified, size):
+        return self.report(reel_id)["state"] == "ready"
 
     def report(self, reel_id):
         try:
@@ -110,25 +152,79 @@ class EvidenceLibrary:
         except OSError:
             return None
 
+    def frame_fingerprint(self, reel_id):
+        """Compute a cached perceptual dHash (or SHA-256 fallback) for a reel's frame."""
+        report = self.report(reel_id)
+        frame = report.get("frame")
+        if frame is None:
+            return None
+        path = report_path(self.root, reel_id, frame["file"])
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        cache_key = (reel_id, stat.st_mtime_ns, stat.st_size)
+        if cache_key in self._fp_cache:
+            return self._fp_cache[cache_key]
+
+        fingerprint = None
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            try:
+                proc = subprocess.run(
+                    [ffmpeg_bin, "-v", "error", "-i", str(path), "-vf", "scale=9:8,format=gray", "-f", "rawvideo", "-"],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                if proc.returncode == 0 and len(proc.stdout) == 72:
+                    bits = 0
+                    pixels = proc.stdout
+                    for row in range(8):
+                        offset = row * 9
+                        for col in range(8):
+                            bits = (bits << 1) | (1 if pixels[offset + col] > pixels[offset + col + 1] else 0)
+                    fingerprint = ("dhash", bits)
+            except (OSError, subprocess.SubprocessError):
+                fingerprint = None
+
+        if fingerprint is None:
+            try:
+                fingerprint = ("sha256", hashlib.sha256(path.read_bytes()).hexdigest())
+            except OSError:
+                return None
+
+        self._fp_cache[cache_key] = fingerprint
+        return fingerprint
+
     def ask(self, prompt, posts):
         requested = terms(prompt)
         observations = []
         missing = []
         for post in posts:
             report = self.report(post["reel_id"])
+            knowledge = post.get("knowledge", {})
             passages = [
-                (s["text"], s["start_s"], "Transcript") for s in report.get("segments", [])
+                (s["text"], s["start_s"], "Transcript")
+                for s in (report.get("segments") or knowledge.get("segments", []))
             ]
-            if report.get("ocr"):
-                passages.append((report["ocr"], report["frame"]["at_s"] if report.get("frame") else None, "On-screen text"))
+            if not passages and knowledge.get("transcript_text"):
+                passages.append((knowledge["transcript_text"], None, "Transcript"))
+            ocr = clean_ocr_text(report.get("ocr") or knowledge.get("ocr_text") or "")
+            if ocr:
+                passages.append((ocr, None, "On-screen text"))
+            caption = (post.get("caption") or "").strip()
             if not passages:
                 missing.append(post["reel_id"])
+                if caption:
+                    passages.append((caption, None, "Caption"))
+            if not passages:
                 continue
             ranked = sorted(passages, key=lambda s: -len(requested & terms(s[0])))
             selection = ranked[:1 if len(posts) > 2 else 3]
             for text, start, source in selection:
                 observations.append({
-                    "text": text[:800], "at_s": start, "kind": source, "url": report["source_url"],
+                    "text": text[:800], "at_s": start, "kind": source, "url": report.get("source_url") or post["url"],
                     "reel_id": post["reel_id"],
                 })
         if observations:
@@ -146,9 +242,32 @@ class EvidenceLibrary:
                 "items": [], "missing": missing}
 
 
+def frames_match(fp_a, fp_b, max_distance=5):
+    """Return True when two frame fingerprints represent the same visual frame."""
+    if not fp_a or not fp_b:
+        return False
+    if fp_a[0] == "dhash" and fp_b[0] == "dhash":
+        return (fp_a[1] ^ fp_b[1]).bit_count() <= max_distance
+    return fp_a == fp_b
+
+
 def idea_matches(items, prompt):
     words = terms(prompt)
     if not words:
         return items
     scores = [(len(words & terms((item.get("title") or "") + " " + item["body"])), item) for item in items]
     return [item for score, item in sorted(scores, key=lambda pair: -pair[0]) if score]
+
+
+def fix_mojibake(text):
+    """Repair double-encoded UTF-8 sequences common in Instagram JSON exports."""
+    if not text or not any(marker in text for marker in ("â", "Ã", "ð")):
+        return text
+    for encoding in ("cp1252", "latin1"):
+        try:
+            return text.encode(encoding).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+    for bad, good in (("â€œ", "“"), ("â€\x9d", "”"), ("â€™", "’"), ("â€˜", "‘"), ("â€“", "–"), ("â€”", "—"), ("â€", "”")):
+        text = text.replace(bad, good)
+    return text
