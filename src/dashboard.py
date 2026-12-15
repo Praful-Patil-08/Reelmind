@@ -227,7 +227,7 @@ class Dashboard:
         if current is None or current["status"] in {"completed", "running"}:
             return current
         if not self.has_analysis_source(reel_id):
-            raise CatalogError("Upload an MP4 for this reel before starting analysis.")
+            raise CatalogError("Public reel downloading is disabled on this server.")
         if current["status"] == "paused":
             self.jobs.control([reel_id], "resume")
             self.jobs.control([reel_id], "prioritize")
@@ -567,7 +567,7 @@ class Dashboard:
             if is_batch_order:
                 batch = self.analyze_batch(reel_ids[:240], start=True)
                 return {"mode": "batch_analysis", "reel_ids": reel_ids[:240], **batch}
-        if self.uploaded_media_dir is not None or not gemini_api_key():
+        if not gemini_api_key():
             if scope == "homepage":
                 result = self.ask(prompt, context=data.get("filters"))
             else:
@@ -642,15 +642,12 @@ def make_handler(local_dashboard=None, *, extra_hosts=None, hosted=None):
                         account = hosted.require_account(self, path, post)
                         if account is None:
                             return
-                        if post and path.path in {"/api/import", "/api/media"}:
+                        if post and path.path == "/api/import":
                             with hosted.upload_slot() as acquired:
                                 if not acquired:
                                     self.send_json({"error": "Uploads are busy. Try again shortly."}, 503)
-                                elif path.path == "/api/import":
-                                    self.send_json(hosted.import_attachment(self, account))
                                 else:
-                                    reel_id = parse_qs(path.query).get("reel_id", [""])[0]
-                                    self.send_json(hosted.upload_clip(self, account, reel_id), 201)
+                                    self.send_json(hosted.import_attachment(self, account))
                             return
                 if not post and path.path == "/healthz":
                     self.send_json({"status": "ok"})
@@ -761,7 +758,6 @@ def make_handler(local_dashboard=None, *, extra_hosts=None, hosted=None):
                                     url += "&account=" + hosted.account_key(account)
                                 report["frame"] = {"at_s": report["frame"]["at_s"], "url": url}
                             if account:
-                                report["media_uploaded"] = dashboard.has_uploaded_clip(reel["reel_id"])
                                 report["can_download"] = dashboard.fetch_public_reels
                             report["analysis"] = analysis
                             self.send_json(report)

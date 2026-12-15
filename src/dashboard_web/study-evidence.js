@@ -160,8 +160,7 @@ export function observatory() {
   const batchLabel = el("span");
   batchLabel.setAttribute("role", "status");
   let batchTimer, batchVersion = 0, nextAction = null;
-  const batchAction = accountKey && !document.querySelector('meta[name="reelmind-public-reels"]')
-    ? "Analyze uploaded clips" : "Analyze all";
+  const batchAction = "Analyze all";
   const batchButton = action(batchAction, () => refreshBatch(nextAction), "btn primary");
   batchBar.append(batchButton, batchLabel);
   intro.append(batchBar);
@@ -591,7 +590,7 @@ export function observatory() {
     else if (isRunning) state = "Analysis in progress";
     else if (isFailed) state = "Analysis failed";
     else if (job?.status === "paused") state = "Analysis paused";
-    else if (report?.media_uploaded === false && !report.can_download) state = "Upload an MP4 to analyze this reel";
+    else if (report?.can_download === false) state = "Public reel download is disabled on this server";
     else if (report) state = "Analysis needed";
     if (analysisStatus.textContent !== state) analysisStatus.textContent = state;
 
@@ -600,40 +599,7 @@ export function observatory() {
     if (report && report.state === "ready") {
       toast.textContent = "";
     }
-    if (report?.media_uploaded === false && report.state !== "ready") {
-      const form = el("form", "account-form");
-      const label = el("label", "", "MP4 file");
-      const field = el("input");
-      field.type = "file";
-      field.accept = "video/mp4,.mp4";
-      field.required = true;
-      label.append(field);
-      const upload = action("Upload clip", null, report.can_download ? "btn" : "btn primary");
-      upload.type = "submit";
-      form.append(label, upload);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const clip = field.files[0];
-        if (!clip || upload.disabled) return;
-        upload.disabled = true;
-        toast.textContent = "Uploading clip…";
-        try {
-          const params = new URLSearchParams({ reel_id: reel.reel_id });
-          const response = await fetch("/api/media?" + params, {
-            method: "POST", headers: { "Content-Type": "video/mp4", "X-ReelMind-Account": accountKey }, body: clip,
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          if (currentVersion === version) await loadDetail(index);
-        } catch (error) {
-          if (currentVersion === version) toast.textContent = error.message || "Could not upload the clip.";
-        } finally {
-          upload.disabled = false;
-        }
-      });
-      actions.append(form);
-    }
-    if (report && report.state !== "ready" && (report.media_uploaded !== false || report.can_download)) {
+    if (report && report.state !== "ready" && report.can_download !== false) {
       const analyzeBtn = action(isRunning ? "Analyzing…" : isFailed ? "Retry analysis" : job?.status === "paused" ? "Resume reel" : "Analyze reel", () => {
         startAnalysis(reel, analyzeBtn);
       }, "btn primary");

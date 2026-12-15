@@ -22,8 +22,7 @@ import httpx
 
 from src.catalog import Catalog, CatalogError
 from src.dashboard import ASSETS, Dashboard, make_handler
-from src.extractor import WhisperTranscriber, probe_video
-from src.media import MediaError
+from src.extractor import WhisperTranscriber
 from src.parser import scan_exports
 from src.plugin_upload import MAX_FILE_BYTES
 from src.web_drive import DriveSync
@@ -31,8 +30,6 @@ from src.web_drive import DriveSync
 
 COOKIE = "__Host-reelmind"
 SESSION_SECONDS = 3600
-MAX_CLIP_BYTES = 50 * 1024 * 1024
-MAX_ACCOUNT_CLIPS = 12
 ORIGIN = re.compile(r"https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+")
 
 
@@ -352,33 +349,6 @@ class HostedWeb:
                               "Choose an Instagram Saved JSON file up to 25 MiB.")
             manifest = scan_exports([path], include_captions=True)
         return self.dashboard_for(account).catalog.import_manifest(manifest)
-
-    def upload_clip(self, handler, account, reel_id):
-        dashboard = self.dashboard_for(account)
-        if dashboard.known_reel(reel_id) is None:
-            raise CatalogError("Choose a reel from your own library.")
-        folder = dashboard.uploaded_media_dir
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target = folder / f"{reel_id}.mp4"
-        with TemporaryDirectory(dir=folder) as directory:
-            path = Path(directory) / "upload.mp4"
-            self.stage_upload(handler, path, MAX_CLIP_BYTES, "video/mp4", "Choose an MP4 file up to 50 MiB.")
-            with path.open("rb") as uploaded:
-                if uploaded.read(8)[4:8] != b"ftyp":
-                    raise CatalogError("Choose a valid MP4 video.")
-            try:
-                info = probe_video(path)
-            except MediaError:
-                raise CatalogError("Choose a readable MP4 video.") from None
-            if info["duration_s"] > 600:
-                raise CatalogError("Choose a clip of ten minutes or less.")
-            with self.lock:
-                if target.exists():
-                    raise CatalogError("This reel already has an uploaded clip.")
-                if sum(1 for _ in folder.glob("*.mp4")) >= MAX_ACCOUNT_CLIPS:
-                    raise CatalogError("This account has reached its clip storage limit.")
-                path.replace(target)
-        return {"reel_id": reel_id, "media_uploaded": True}
 
     @staticmethod
     def stage_upload(handler, path, limit, content_type, message):

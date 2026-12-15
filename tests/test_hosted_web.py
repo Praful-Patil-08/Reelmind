@@ -166,7 +166,7 @@ class HostedWebTests(unittest.TestCase):
         self.assertEqual(call("/api/analyze?reel_id=Snapshot")["status"], "idle")
         self.assertEqual(call("/api/analyze/batch", {"reel_ids": ["Snapshot"], "start": True})["pending"], 0)
         call("/api/analyze", {"reel_id": "Snapshot"}, 400)
-        self.assertFalse(call("/api/evidence?reel_id=Snapshot")["media_uploaded"])
+        self.assertNotIn("media_uploaded", call("/api/evidence?reel_id=Snapshot"))
         call("/api/evidence/frame?reel_id=Snapshot&account=" + first["X-ReelMind-Account"], code=404)
         self.assertEqual(call("/api/metrics")["recall_requests"], 1)
         call("/api/missing", code=404)
@@ -289,7 +289,7 @@ class HostedWebTests(unittest.TestCase):
         self.assertNotIn("local_file", extract.call_args.kwargs)
         _, _, report = self.request("GET", "/api/evidence?reel_id=Example", headers=first)
         self.assertTrue(json.loads(report)["can_download"])
-        self.assertFalse(json.loads(report)["media_uploaded"])
+        self.assertNotIn("media_uploaded", json.loads(report))
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and shutil.which("tesseract"),
                          "Install the web image's media tools to test hosted analysis.")
@@ -307,12 +307,12 @@ class HostedWebTests(unittest.TestCase):
             "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=144x240:d=1",
             "-an", "-c:v", "mpeg4", str(clip),
         ], check=True, timeout=10)
-        headers = {**first, "Content-Type": "video/mp4"}
-        self.assertEqual(self.request("POST", "/api/media?reel_id=Example", body=b"not an mp4", headers=headers)[0], 400)
-        self.assertEqual(self.request("POST", "/api/media?reel_id=Example", body=clip.read_bytes(), headers=headers)[0], 201)
-        self.assertEqual(self.request("POST", "/api/media?reel_id=Example", body=clip.read_bytes(), headers=headers)[0], 400)
+        self.assertEqual(self.request("POST", "/api/media?reel_id=Example", body=b"{}",
+                                      headers={**first, "Content-Type": "application/json"})[0], 404)
+        first_clips = self.app.dashboard_for(FIRST).uploaded_media_dir
+        first_clips.mkdir(parents=True, exist_ok=True)
+        clip.replace(first_clips / "Example.mp4")
         url = "/api/evidence?reel_id=Example"
-        self.assertFalse(json.loads(self.request("GET", url, headers=second)[2])["media_uploaded"])
         self.assertEqual(self.request("POST", "/api/analyze", body=b'{"reel_id":"Example"}',
                                       headers={**first, "Content-Type": "application/json"})[0], 202)
         deadline = time.monotonic() + 12

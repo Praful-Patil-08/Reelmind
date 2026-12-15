@@ -151,6 +151,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent_res["answer"], "Synthesized answer.")
         self.assertEqual(mocked.call_count, 1)
 
+    def test_hosted_dashboard_uses_gemini_when_api_key_is_set(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            hosted_dash = Dashboard(self.catalog, self.raw, uploaded_media_dir=Path(tmp) / "clips")
+            self.addCleanup(hosted_dash._analysis_pool.shutdown, wait=True)
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+                with patch("src.dashboard.run_agent", return_value={
+                    "mode": "agent", "model": "gemini-3.5-flash-lite", "answer": "Hosted Gemini answer.",
+                    "sources": [], "missing": [], "tools_used": [],
+                }) as mocked:
+                    res = hosted_dash.agent_ask({
+                        "scope": "observatory",
+                        "prompt": "What is going on?",
+                        "reel_ids": ["ReelOne"],
+                    })
+        self.assertEqual(res["mode"], "agent")
+        self.assertEqual(res["answer"], "Hosted Gemini answer.")
+        self.assertEqual(mocked.call_count, 1)
+
     def test_call_gemini_passes_ssl_context_and_surfaces_url_reason(self):
         with patch("src.agent.urlopen", side_effect=URLError("CERTIFICATE_VERIFY_FAILED")) as mock_open:
             with self.assertRaises(AgentError) as ctx:
