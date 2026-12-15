@@ -71,6 +71,10 @@ Complete reports skip the entire job. Identical media within a running worker ca
 3. Attach that single file and ask to import ReelMind evidence. Limit each export to 240 reels and 4 MiB. The server validates shape and timestamps, checks the entire batch against this account and skips existing knowledge. The attachment is user-supplied text. Validation cannot establish authenticity.
 4. Ask “Compare the approaches in my AI agents reels. Link each source and distinguish captions from speech.” The client can call `get_reel_evidence` with a topic, collection or explicit IDs. It reviews at most 240 per search page. Check coverage and follow the cursor for additional pages. The default returns up to ten excerpts in a 6,000-byte compact JSON budget. MCP framing and client tokenization add overhead. Empty excerpts mean insufficient support. Use `save_insight` on request and `get_saved_insights` to revisit notes.
 
+If ChatGPT displays `files: string[]`, deploy the current server and refresh the custom connection or rescan a submitted plugin. Start a fresh ChatGPT web conversation and attach the export again. The tool declares `openai/fileParams` and accepts file objects containing `file_id` and a temporary `download_url`. [OpenAI file inputs](https://developers.openai.com/plugins/reference#define-file-inputs) · [Refresh plugin metadata](https://developers.openai.com/plugins/deploy/connect-chatgpt#refresh-metadata)
+
+ReelMind checks the download host on every redirect. If the deployment sets `REELMIND_FILE_HOSTS`, its comma-separated hosts replace the defaults. Leave the variable unset to use the built-in ChatGPT file hosts and storage families. Keep signed URLs private when investigating failures.
+
 ## Deployment handoff
 
 The current target is one persistent Python server. The public service has no Instagram downloader, speech worker, dashboard, Gemini key or shared personal library. A Cloudflare endpoint alone does not run this container. Supabase integration and real OAuth interoperability remain untested.
@@ -85,6 +89,8 @@ docker run --rm --env-file .env.mcp -e REELMIND_BIND_HOST=0.0.0.0 -e PORT=8000 \
 Create the ignored environment file locally. Use the HTTPS issuer, JWKS endpoint and stable resource URL ending in `/mcp` described in the [README](../README.md). Verify RS256, issuer, exact resource audience, expiry, subject and scope `reelmind:library`. A provider with a different audience, signing algorithm or registration model will need integration work. The sample package assumes OAuth dynamic client registration.
 
 Route HTTPS to `/mcp` and `/.well-known/oauth-protected-resource/mcp`. Preserve the public Host header. Serve the website, support, terms and privacy pages separately. Verify access with two test accounts, token rejection, attachment delivery, persistent storage across restarts and deletion handling. The app limits authenticated tool calls to 90 per minute per subject including at most four imports. These counters are per process. Add edge limits, storage quotas, encrypted backups and retention controls before public use. Multiple hosts will need shared durable storage, tenant isolation, distributed limits and leased worker claims.
+
+For SQLite to survive a Render redeploy, mount persistent storage at `REELMIND_CATALOG_DIR`. Render Free web services lose local SQLite files on restart, redeploy, or idle spin-down. [Render Free web services](https://render.com/docs/free#local-files-lost-on-redeploy)
 
 ## Submission checklist
 

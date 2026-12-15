@@ -1,5 +1,6 @@
 import { setAskContext } from "./study-ask.js";
-import { action, api, el, filterBar, heading, link, original, page, readSession, setBackHandler, stamp, status, writeSession } from "./study-common.js";
+import { accountKey, action, api, el, filterBar, frameUrl, heading, link, original, page, readSession, setBackHandler, stamp, status, storageKey, writeSession } from "./study-common.js";
+import { savedReelSearch } from "./study-prompt.js";
 
 const PALETTES = [
   ["#51645a", "#253b36", "#c7b59c"],
@@ -48,7 +49,7 @@ function attachPoster(img, reel, index, onMissing) {
     if (img.src !== fallback) img.src = fallback;
     if (typeof onMissing === "function") onMissing();
   }, { once: true });
-  img.src = "/api/evidence/frame?" + new URLSearchParams({ reel_id: reel.reel_id });
+  img.src = frameUrl(reel.reel_id);
 }
 
 export function keepDiscovery(title, body, sources, output) {
@@ -105,8 +106,8 @@ export function observatory() {
   page.replaceChildren(shell);
 
   try {
-    if (sessionStorage.getItem("reelmind.enter-observatory") === "1") {
-      sessionStorage.removeItem("reelmind.enter-observatory");
+    if (readSession("reelmind.enter-observatory")) {
+      sessionStorage.removeItem(storageKey("reelmind.enter-observatory"));
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
         shell.animate(
           [
@@ -124,9 +125,9 @@ export function observatory() {
   if (!retrieved.length) {
     const empty = el("div", "glass-archive");
     empty.append(
-      el("h2", "", "No retrieved reels yet."),
-      el("p", "desc", "Search your archive from Curiosity or Archive to bring reels into Observatory."),
-      link("Open Archive", "/archive", "btn"),
+      el("h2", "", "Find a reel to explore."),
+      savedReelSearch(),
+      link("Browse all saved reels", "/archive?view=reels", "back"),
     );
     rest.append(empty);
     setAskContext({
@@ -159,7 +160,9 @@ export function observatory() {
   const batchLabel = el("span");
   batchLabel.setAttribute("role", "status");
   let batchTimer, batchVersion = 0, nextAction = null;
-  const batchButton = action("Analyze all", () => refreshBatch(nextAction), "btn primary");
+  const batchAction = accountKey && !document.querySelector('meta[name="reelmind-public-reels"]')
+    ? "Analyze uploaded clips" : "Analyze all";
+  const batchButton = action(batchAction, () => refreshBatch(nextAction), "btn primary");
   batchBar.append(batchButton, batchLabel);
   intro.append(batchBar);
 
@@ -188,7 +191,7 @@ export function observatory() {
       batchLabel.textContent = [ready || pending || paused || failed ? ready + " of " + total + " ready" : "",
         paused ? paused + " paused" : "", failed ? failed + " unavailable" : ""].filter(Boolean).join(" · ");
       nextAction = paused ? "resume" : pending ? "pause" : "start";
-      batchButton.textContent = paused ? "Resume" : pending ? "Pause" : failed ? "Retry remaining" : "Analyze all";
+      batchButton.textContent = paused ? "Resume" : pending ? "Pause" : failed ? "Retry remaining" : batchAction;
       batchButton.hidden = ready === total;
       if (pending) batchTimer = setTimeout(refreshBatch, 3000);
     } catch (error) {
@@ -410,12 +413,14 @@ export function observatory() {
   const details = el("div", "details");
   const eyebrow = el("div", "eyebrow", "Selected reel");
   const reelTitle = el("h2");
+  const analysisStatus = el("p", "reel-analysis-status");
+  analysisStatus.setAttribute("role", "status");
   const description = el("p");
   const actions = el("div", "actions");
   const toast = el("div", "toast");
   toast.setAttribute("role", "status");
-  details.append(eyebrow, reelTitle, description, actions, toast);
-  detailGrid.append(viewer, details);
+  details.append(eyebrow, reelTitle, analysisStatus, description, actions, toast);
+  detailGrid.append(details, viewer);
   detail.append(detailHead, detailGrid);
 
   function applyCuratedReels(curatedReels) {
@@ -515,6 +520,7 @@ export function observatory() {
         return;
       }
       if (job.status === "failed") {
+        analysisStatus.textContent = "Analysis failed";
         toast.textContent = job.error || job.message || "Reel analysis failed.";
         if (analyzeBtn) {
           analyzeBtn.disabled = false;
@@ -523,6 +529,7 @@ export function observatory() {
       }
     } catch (error) {
       if (currentVersion === version) {
+        analysisStatus.textContent = "Could not check analysis status";
         toast.textContent = error.message;
         if (analyzeBtn) {
           analyzeBtn.disabled = false;
@@ -535,6 +542,7 @@ export function observatory() {
   async function startAnalysis(reel, analyzeBtn) {
     const currentVersion = version;
     stopPolling();
+    analysisStatus.textContent = "Analysis in progress";
     if (analyzeBtn) {
       analyzeBtn.disabled = true;
       analyzeBtn.textContent = "Analyzing…";
@@ -552,6 +560,7 @@ export function observatory() {
       pollTimer = setTimeout(() => pollAnalysis(reel, currentVersion, analyzeBtn), 800);
     } catch (error) {
       if (currentVersion === version) {
+        analysisStatus.textContent = "Analysis could not start";
         toast.textContent = error.message;
         if (analyzeBtn) {
           analyzeBtn.disabled = false;
@@ -576,12 +585,55 @@ export function observatory() {
     posLabel.textContent = `${String(index + 1).padStart(2, "0")} / ${String(totalCount).padStart(2, "0")}`;
     reelTitle.textContent = shortTitle(reel);
     description.textContent = reel.caption || (reel.collections?.length ? reel.collections.join(" · ") : "No caption was included in this export.");
+    description.hidden = description.textContent.trim() === reelTitle.textContent.trim();
+    let state = "Checking analysis…";
+    if (report?.state === "ready") state = "Analysis available";
+    else if (isRunning) state = "Analysis in progress";
+    else if (isFailed) state = "Analysis failed";
+    else if (job?.status === "paused") state = "Analysis paused";
+    else if (report?.media_uploaded === false && !report.can_download) state = "Upload an MP4 to analyze this reel";
+    else if (report) state = "Analysis needed";
+    if (analysisStatus.textContent !== state) analysisStatus.textContent = state;
 
     actions.replaceChildren();
 
     if (report && report.state === "ready") {
       toast.textContent = "";
-    } else if (report && report.state !== "ready") {
+    }
+    if (report?.media_uploaded === false && report.state !== "ready") {
+      const form = el("form", "account-form");
+      const label = el("label", "", "MP4 file");
+      const field = el("input");
+      field.type = "file";
+      field.accept = "video/mp4,.mp4";
+      field.required = true;
+      label.append(field);
+      const upload = action("Upload clip", null, report.can_download ? "btn" : "btn primary");
+      upload.type = "submit";
+      form.append(label, upload);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const clip = field.files[0];
+        if (!clip || upload.disabled) return;
+        upload.disabled = true;
+        toast.textContent = "Uploading clip…";
+        try {
+          const params = new URLSearchParams({ reel_id: reel.reel_id });
+          const response = await fetch("/api/media?" + params, {
+            method: "POST", headers: { "Content-Type": "video/mp4", "X-ReelMind-Account": accountKey }, body: clip,
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error);
+          if (currentVersion === version) await loadDetail(index);
+        } catch (error) {
+          if (currentVersion === version) toast.textContent = error.message || "Could not upload the clip.";
+        } finally {
+          upload.disabled = false;
+        }
+      });
+      actions.append(form);
+    }
+    if (report && report.state !== "ready" && (report.media_uploaded !== false || report.can_download)) {
       const analyzeBtn = action(isRunning ? "Analyzing…" : isFailed ? "Retry analysis" : job?.status === "paused" ? "Resume reel" : "Analyze reel", () => {
         startAnalysis(reel, analyzeBtn);
       }, "btn primary");
@@ -627,7 +679,7 @@ export function observatory() {
       const warmImg = new Image();
       warmImg.decoding = "async";
       warmImg.fetchPriority = "low";
-      warmImg.src = `/api/evidence/frame?reel_id=${encodeURIComponent(nextReel.reel_id)}`;
+      warmImg.src = frameUrl(nextReel.reel_id);
     });
   }
 
@@ -636,7 +688,8 @@ export function observatory() {
     const currentVersion = ++version;
     const reel = retrieved[index];
     toast.textContent = "";
-    renderDetail(index, evidenceCache.get(reel.reel_id) || null);
+    const cached = evidenceCache.get(reel.reel_id);
+    renderDetail(index, cached || null);
     try {
       const report = await api("/api/evidence?" + new URLSearchParams({ reel_id: reel.reel_id }));
       evidenceCache.set(reel.reel_id, report);
@@ -648,7 +701,10 @@ export function observatory() {
         prefetchNextReel(index + 1);
       }
     } catch (error) {
-      if (currentVersion === version) toast.textContent = error.message;
+      if (currentVersion === version) {
+        if (!cached) analysisStatus.textContent = "Could not check analysis status";
+        toast.textContent = error.message;
+      }
     }
   }
 

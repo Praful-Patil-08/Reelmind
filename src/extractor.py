@@ -26,7 +26,8 @@ class ExtractionError(RuntimeError):
 def probe_video(path):
     """Return duration_s and has_audio for an MP4 without rejecting silent reels."""
     report = run_media(
-        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov",
+         "-show_streams", "-show_format", "-of", "json", str(path)],
         "FFprobe could not read the downloaded video.",
     )
     info = json.loads(report)
@@ -46,7 +47,7 @@ def probe_video(path):
     return {"duration_s": duration, "has_audio": has_audio}
 
 
-def download_reel_mp4(url, destination, cookies=None):
+def download_reel_mp4(url, destination, cookies=None, *, max_bytes=None):
     """Download a reel MP4 into destination, allowing silent/music-only videos."""
     with TemporaryDirectory(dir=destination.parent) as directory:
         work = Path(directory)
@@ -58,6 +59,8 @@ def download_reel_mp4(url, destination, cookies=None):
             "--merge-output-format", "mp4", "--remux-video", "mp4",
             "--output", str(work / "%(id)s.%(ext)s"),
         ]
+        if max_bytes:
+            args.extend(["--max-filesize", str(max_bytes)])
         if cookies is not None:
             copy = work / "session.cookies"
             shutil.copyfile(cookies, copy)
@@ -80,6 +83,8 @@ def download_reel_mp4(url, destination, cookies=None):
             raise MediaError("Instagram did not return a downloadable video.")
         if len(files) != 1:
             raise MediaError("Expected exactly one MP4 file from yt-dlp.")
+        if max_bytes and files[0].stat().st_size > max_bytes:
+            raise MediaError("The reel exceeded the server download limit.")
         info = probe_video(files[0])
         files[0].chmod(0o600)
         files[0].replace(destination)
@@ -133,7 +138,7 @@ def extract_keyframes(mp4_path, out_dir, *, duration_s, max_frames=3):
         try:
             run_media(
                 ["ffmpeg", "-nostdin", "-threads", "1", "-filter_threads", "1", "-v", "error",
-                 "-ss", f"{ts:.2f}", "-i", str(mp4_path),
+                 "-ss", f"{ts:.2f}", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(mp4_path),
                  "-vf", "scale='min(720,iw)':-2", "-frames:v", "1", "-q:v", "4", str(target)],
                 "FFmpeg could not extract keyframes.",
             )
@@ -145,7 +150,7 @@ def extract_keyframes(mp4_path, out_dir, *, duration_s, max_frames=3):
         midpoint = max(0.0, min(duration_s * 0.5, max(0.0, duration_s - 0.1))) if duration_s else 0.0
         fallback = out_dir / "keyframe_01.jpg"
         run_media(
-            ["ffmpeg", "-nostdin", "-threads", "1", "-filter_threads", "1", "-v", "error", "-ss", f"{midpoint:.2f}", "-i", str(mp4_path),
+            ["ffmpeg", "-nostdin", "-threads", "1", "-filter_threads", "1", "-v", "error", "-ss", f"{midpoint:.2f}", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(mp4_path),
              "-vf", "scale='min(720,iw)':-2", "-frames:v", "1", "-q:v", "4", str(fallback)],
             "FFmpeg could not extract a fallback frame.",
         )
@@ -195,7 +200,8 @@ def _decode_audio_ffmpeg(audio_path, sampling_rate=16000):
     import numpy as np
 
     cmd = [
-        "ffmpeg", "-nostdin", "-threads", "1", "-filter_threads", "1", "-v", "error", "-i", str(audio_path),
+        "ffmpeg", "-nostdin", "-threads", "1", "-filter_threads", "1", "-v", "error",
+        "-protocol_whitelist", "file,pipe", "-i", str(audio_path),
         "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", str(sampling_rate), "pipe:1",
     ]
     try:
@@ -335,7 +341,7 @@ def upload_to_drive(drive, shortcode, mp4_path):
 
 
 def extract_one(catalog, post, *, evidence_dir, transcriber, cookies=None, drive=None, max_frames=3,
-                on_stage=None, local_file=None):
+                on_stage=None, local_file=None, max_download_bytes=None):
     """Download, extract audio + keyframes, transcribe, OCR, and persist in one pass."""
     def report_stage(stage, message):
         if on_stage is not None:
@@ -359,7 +365,8 @@ def extract_one(catalog, post, *, evidence_dir, transcriber, cookies=None, drive
         try:
             if local_file is None:
                 report_stage("downloading", "Downloading reel video…")
-                info = timed("download", download_reel_mp4, url, mp4_path, cookies=cookies)
+                download_options = {"max_bytes": max_download_bytes} if max_download_bytes else {}
+                info = timed("download", download_reel_mp4, url, mp4_path, cookies=cookies, **download_options)
             else:
                 mp4_path = Path(local_file)
                 info = timed("probe", probe_video, mp4_path)

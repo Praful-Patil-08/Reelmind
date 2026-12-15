@@ -1,5 +1,5 @@
 import { renderAnswer } from "./study-ask.js";
-import { api, el, writeSession } from "./study-common.js";
+import { api, el, storageKey, writeSession } from "./study-common.js";
 import { beginInquiry, captureRetrieved, mountPrompt } from "./study-prompt.js";
 import { mountLivingWindow } from "./living-window.js";
 
@@ -100,7 +100,7 @@ function setupWallpaper() {
     revision += 1;
     applyWallpaper(null);
     try {
-      localStorage.removeItem(key);
+      localStorage.removeItem(storageKey(key));
       status.textContent = "Original wallpaper restored.";
     } catch {
       status.textContent = "Original wallpaper restored for this session.";
@@ -118,7 +118,7 @@ function setupWallpaper() {
       if (current !== revision) return;
       applyWallpaper(encoded);
       try {
-        localStorage.setItem(key, encoded);
+        localStorage.setItem(storageKey(key), encoded);
         status.textContent = "Wallpaper saved in this browser.";
       } catch {
         status.textContent = "Wallpaper applied for this session.";
@@ -127,7 +127,7 @@ function setupWallpaper() {
       if (current === revision) status.textContent = "Could not open that image. Choose a valid JPG, PNG or WebP up to 10 MB and 40 megapixels.";
     }
   });
-  try { applyWallpaper(localStorage.getItem(key)); } catch {
+  try { applyWallpaper(localStorage.getItem(storageKey(key))); } catch {
     // A missing or unreadable preference leaves the default artwork visible.
   }
 }
@@ -163,13 +163,13 @@ function setupHomeSearchAndChat() {
 
   let savedChats = [];
   try {
-    const parsed = JSON.parse(localStorage.getItem(CHATS_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(storageKey(CHATS_KEY)) || "[]");
     if (Array.isArray(parsed)) savedChats = parsed.filter((c) => c && Array.isArray(c.messages));
   } catch {
     savedChats = [];
   }
   const persistChats = () => {
-    try { localStorage.setItem(CHATS_KEY, JSON.stringify(savedChats.slice(0, 40))); } catch {}
+    try { localStorage.setItem(storageKey(CHATS_KEY), JSON.stringify(savedChats.slice(0, 40))); } catch {}
   };
 
   let activeThread = null;
@@ -362,7 +362,7 @@ function setupHomeSearchAndChat() {
 
   mountPrompt({
     label: "My archive",
-    placeholder: "Search for a reel, topic, or a phrase you remember…",
+    placeholder: "Search saved reels…",
     submit: submitHomePrompt,
   });
 
@@ -436,7 +436,7 @@ mountLivingWindow({
 {
   byId("phone-personalize")?.addEventListener("click", () => byId("wallpaperToggle")?.click());
   const markObs = () => {
-    try { sessionStorage.setItem("reelmind.enter-observatory", "1"); } catch {}
+    try { writeSession("reelmind.enter-observatory", true); } catch {}
   };
   document.querySelector(".hotspot.observatory")?.addEventListener("click", markObs);
   document.querySelector(".portrait-target.pt-observe")?.addEventListener("click", markObs);

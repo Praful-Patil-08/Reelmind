@@ -3,6 +3,14 @@ export const page = $("study-content");
 const count = new Intl.NumberFormat();
 export const number = (value) => count.format(value);
 export const query = new URLSearchParams(location.search);
+export const accountKey = document.querySelector('meta[name="reelmind-account"]')?.content || "";
+export const storageKey = (key) => accountKey ? `${accountKey}:${key}` : key;
+
+export function frameUrl(reelId) {
+  const params = new URLSearchParams({ reel_id: reelId });
+  if (accountKey) params.set("account", accountKey);
+  return "/api/evidence/frame?" + params;
+}
 
 export function el(tag, classes, content) {
   const node = document.createElement(tag);
@@ -50,21 +58,26 @@ export function status(initial = "") {
 }
 
 export async function api(path, body, signal) {
-  const response = await fetch(path, body === undefined ? { signal } : {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body), signal,
-  });
+  const headers = {};
+  if (accountKey) headers["X-ReelMind-Account"] = accountKey;
+  const options = { signal, headers };
+  if (body !== undefined) {
+    options.method = "POST";
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "ReelMind could not complete the request.");
   return data;
 }
 
 export function readSession(key, fallback = null) {
-  try { return JSON.parse(sessionStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+  try { return JSON.parse(sessionStorage.getItem(storageKey(key))) ?? fallback; } catch { return fallback; }
 }
 
 export function writeSession(key, value) {
-  try { sessionStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
+  try { sessionStorage.setItem(storageKey(key), JSON.stringify(value)); return true; } catch { return false; }
 }
 
 export function filterBar(items, apply, active = items[0][0]) {

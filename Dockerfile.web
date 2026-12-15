@@ -1,0 +1,15 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8000 \
+    REELMIND_WEB_DATA_DIR=/library HF_HOME=/library/models REELMIND_WORKERS=1 GEMINI_API_KEY=""
+COPY requirements-web.txt .
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr libgomp1 gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir -r requirements-web.txt \
+    && mkdir -m 700 /library && chown 65532:65532 /library
+COPY src/*.py src/ask_blueprint.json ./src/
+COPY src/dashboard_web/*.html src/dashboard_web/*.css src/dashboard_web/*.js src/dashboard_web/*.svg ./src/dashboard_web/
+RUN python -c "import src.hosted_web"
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=4s CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['PORT'] + '/healthz', timeout=3)"
+CMD ["sh", "-c", "mkdir -p \"$REELMIND_WEB_DATA_DIR\" && chown 65532:65532 \"$REELMIND_WEB_DATA_DIR\" && exec gosu 65532:65532 python -m src.hosted_web"]

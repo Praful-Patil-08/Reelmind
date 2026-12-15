@@ -16,7 +16,7 @@ try:
     from starlette.testclient import TestClient
 
     from src.mcp_server import SCOPE, JWTVerifier, make_server
-    from src.plugin_upload import DEFAULT_FILE_HOSTS, UploadError, fetch_export
+    from src.plugin_upload import DEFAULT_FILE_HOSTS, UploadError, fetch_export, import_uploads
 except ImportError as exc:
     if exc.name not in {"mcp", "jwt", "httpx", "cryptography", "starlette"}:
         raise
@@ -26,18 +26,25 @@ except ImportError as exc:
 ISSUER = "https://auth.example.test/"
 RESOURCE = "https://reelmind.example.test/mcp"
 FILES = [
-    {"file_id": "fixture-posts", "download_url": "https://files.oaiusercontent.com/test/posts"},
-    {"file_id": "fixture-collections", "download_url": "https://files.oaiusercontent.com/test/collections"},
+    {"file_id": "fixture-posts", "download_url": "https://files.oaiusercontent.com/test/posts",
+     "mime_type": "application/json", "file_name": "saved_posts.json"},
+    {"file_id": "fixture-collections",
+     "download_url": "https://oaisdmntprwestus.blob.core.windows.net/test/collections?sig=fixture"},
 ]
+POSTS_STORAGE_URL = "https://sdmntprwestus.oaiusercontent.com/test/posts?sig=fixture"
+INVALID_URL = "https://files.oaiusercontent.com/test/invalid"
 EXPORTS = {
     FILES[0]["download_url"]: [
-        {"timestamp": 1700000000, "label_values": [{"label": "URL", "href": "https://instagram.com/reel/SampleA"}]},
+        {"timestamp": 1700000000, "label_values": [
+            {"label": "URL", "href": "https://instagram.com/reel/SampleA"},
+            {"label": "Caption", "value": "Shayari and poetry practice"},
+        ]},
         {"timestamp": 1700100000, "label_values": [{"label": "URL", "href": "https://instagram.com/p/SampleB"}]},
     ],
     FILES[1]["download_url"]: [
         {"timestamp": 1700200000, "label_values": [
             {"label": "Name", "value": "Learning Python"},
-            {"title": "Media", "dict": [{"dict": [{"href": "https://instagram.com/reel/SampleA"}]}]},
+            {"title": "Media", "dict": [{"dict": [{"href": "https://m.instagram.com/reels/SampleA/?ref=fixture"}]}]},
         ]},
     ],
 }
@@ -53,8 +60,28 @@ class MCPTests(unittest.TestCase):
         keys = patch.object(verifier.keys, "get_signing_key_from_jwt",
                             return_value=SimpleNamespace(key=self.key.public_key()))
         self.enterContext(keys)
-        server = make_server(self.root, ISSUER, RESOURCE, verifier)
-        self.client = self.enterContext(TestClient(server.streamable_http_app(), base_url=RESOURCE.removesuffix("/mcp")))
+        self.verifier = verifier
+        self.client = self.enterContext(self.catalog_client())
+
+    def catalog_client(self):
+        def respond(request):
+            self.assertNotIn("Authorization", request.headers)
+            self.assertNotIn("Cookie", request.headers)
+            self.assertEqual(request.headers["Accept-Encoding"], "identity")
+            url = str(request.url)
+            if url == FILES[0]["download_url"]:
+                return httpx.Response(302, headers={"Location": POSTS_STORAGE_URL})
+            if url == POSTS_STORAGE_URL:
+                return httpx.Response(200, json=EXPORTS[FILES[0]["download_url"]])
+            if url == INVALID_URL:
+                return httpx.Response(200, json={"unrelated": []})
+            return httpx.Response(200, json=EXPORTS[url])
+
+        def load(files, hosts):
+            return import_uploads(files, hosts, transport=httpx.MockTransport(respond))
+
+        server = make_server(self.root, ISSUER, RESOURCE, self.verifier, load_uploads=load)
+        return TestClient(server.streamable_http_app(), base_url=RESOURCE.removesuffix("/mcp"))
 
     def token(self, subject="first-user", **overrides):
         claims = {"iss": ISSUER, "aud": RESOURCE, "sub": subject, "exp": int(time.time()) + 300, "scope": SCOPE}
@@ -75,15 +102,7 @@ class MCPTests(unittest.TestCase):
         return result["structuredContent"]
 
     def import_fixtures(self, token):
-        def respond(request):
-            return httpx.Response(200, json=EXPORTS[str(request.url)])
-
-        def fixture_export(client, url, path, allowed_hosts):
-            with httpx.Client(transport=httpx.MockTransport(respond)) as transport_client:
-                return fetch_export(transport_client, url, path, allowed_hosts)
-
-        with patch("src.plugin_upload.fetch_export", side_effect=fixture_export):
-            return self.tool(token, "import_saved_reels", {"files": FILES})
+        return self.tool(token, "import_saved_reels", {"files": FILES})
 
     def test_supabase_consent_and_client_bound_access(self):
         key = ec.generate_private_key(ec.SECP256R1())
@@ -137,6 +156,10 @@ class MCPTests(unittest.TestCase):
         })
         upload = next(tool for tool in tools if tool["name"] == "import_saved_reels")
         self.assertEqual(upload["_meta"]["openai/fileParams"], ["files"])
+        self.assertEqual(upload["inputSchema"]["required"], ["files"])
+        files = upload["inputSchema"]["properties"]["files"]
+        self.assertEqual(files["type"], "array")
+        self.assertEqual(files["items"], {"$ref": "#/$defs/ChatGPTFile"})
         schema = upload["inputSchema"]["$defs"]["ChatGPTFile"]
         self.assertEqual(set(schema["required"]), {"download_url", "file_id"})
         self.assertEqual(set(schema["properties"]), {"download_url", "file_id", "mime_type", "file_name"})
@@ -146,8 +169,14 @@ class MCPTests(unittest.TestCase):
         initial = self.import_fixtures(first)
         repeated = self.import_fixtures(first)
         self.assertEqual(initial["new_posts"], 2)
+        self.assertEqual(initial["duplicate_links_in_upload"], 1)
         self.assertEqual(repeated["new_posts"], 0)
         self.assertEqual(repeated["library_total"], 2)
+        with self.catalog_client() as restarted, patch.object(self, "client", restarted):
+            hits = self.tool(first, "search_reels", {"query": "shayari"})
+            self.assertEqual([item["reel_id"] for item in hits["items"]], ["SampleA"])
+            detail = self.tool(first, "get_reel", {"reel_id": "SampleA"})
+            self.assertEqual(detail["reel"]["url"], "https://www.instagram.com/reel/SampleA/")
         page = self.tool(first, "list_saved_reels", {"limit": 1})
         self.assertIsNotNone(page["next_cursor"])
         following = self.tool(first, "list_saved_reels", {"cursor": page["next_cursor"], "limit": 1})
@@ -162,7 +191,15 @@ class MCPTests(unittest.TestCase):
         second = self.token("second-user")
         self.assertEqual(self.tool(second, "list_saved_reels")["items"], [])
         self.assertEqual(self.tool(second, "search_reels", {"query": "python"})["items"], [])
+        self.assertEqual(self.tool(second, "search_reels", {"query": "shayari"})["items"], [])
         self.assertIsNone(self.tool(second, "get_reel", {"reel_id": "SampleA"})["reel"])
+
+    def test_invalid_attachment_leaves_library_unchanged(self):
+        token = self.token()
+        for files in (["file_fixture"], [FILES[0], {"file_id": "fixture-invalid", "download_url": INVALID_URL}]):
+            response = self.rpc("tools/call", {"name": "import_saved_reels", "arguments": {"files": files}}, token)
+            self.assertTrue(response.json()["result"]["isError"])
+            self.assertEqual(self.tool(token, "list_saved_reels")["items"], [])
 
     def test_compact_evidence_and_private_insights(self):
         first, second = self.token(), self.token("other")
@@ -244,6 +281,30 @@ class MCPTests(unittest.TestCase):
 
 
 class UploadTests(unittest.TestCase):
+    def test_rejects_unsafe_attachment_urls_before_fetch(self):
+        urls = [
+            "/mnt/data/saved_posts.json",
+            "https://files.oaiusercontent.com.evil.example/saved.json",
+            "https://unrelated.blob.core.windows.net/test/posts?sig=fixture",
+            "https://oaisdmntprwestus.blob.core.windows.net.evil.example/test/posts",
+            "https://files.oaiusercontent.com:444/saved.json",
+            "https://user:password@files.oaiusercontent.com/saved.json",
+        ]
+        with tempfile.TemporaryDirectory() as folder, httpx.Client(
+            transport=httpx.MockTransport(lambda _: self.fail("Unsafe URL was requested"))
+        ) as client:
+            for url in urls:
+                with self.subTest(url=url), self.assertRaises(UploadError):
+                    fetch_export(client, url, Path(folder) / "test.json", DEFAULT_FILE_HOSTS)
+
+    def test_expired_link_prompts_reattach_without_exposing_signed_url(self):
+        def respond(_):
+            return httpx.Response(403)
+
+        with self.assertRaisesRegex(UploadError, "expired. Attach the export again") as error:
+            import_uploads(FILES[1:], DEFAULT_FILE_HOSTS, transport=httpx.MockTransport(respond))
+        self.assertNotIn("sig=", str(error.exception))
+
     def test_rejects_redirect_to_unapproved_host(self):
         requests = []
 

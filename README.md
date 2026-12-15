@@ -44,6 +44,33 @@ The local dashboard exposes aggregate counters at [metrics](http://127.0.0.1:876
 
 Run `python3 main.py dashboard`, then open [ReelMind on your Mac](http://127.0.0.1:8765). It imports `data/raw/saved_posts.json` and `data/raw/saved_collections.json` when they are present. Use **Refresh exports** after dropping in a fresh copy. The dashboard shares the local Codex catalog and runs entirely on your Mac.
 
+### Host the standalone website
+
+Use `Dockerfile.web` for a separate HTTPS web service. In Supabase Auth, enable email sign-up and confirmation, and allow the exact web origin plus `/account` as a redirect URL. Keep the existing Site URL if the project already serves another client that depends on it. Configure SMTP for public sign-ups. [Supabase production setup](https://supabase.com/docs/guides/deployment/going-into-prod)
+
+Set these variables on the web service.
+
+| Variable | Value |
+|---|---|
+| `REELMIND_WEB_URL` | The public HTTPS origin serving Curiosity, with no path |
+| `REELMIND_SUPABASE_URL` | The Supabase project HTTPS origin, with no `/auth/v1` suffix |
+| `REELMIND_SUPABASE_PUBLISHABLE_KEY` | The project's publishable key |
+| `REELMIND_WEB_DATA_DIR` | `/library`, where the service mounts persistent storage |
+
+Use `/healthz` for the web service's HTTP health check. The hosted dashboard uses a separate catalog for each Supabase account. Users import JSON from **Account**, then upload an MP4 they have permission to use from its reel in **Observatory**. The first audio analysis can download a Whisper model into the disk's model cache. Sessions live in the web process, so users sign in again after a restart. Theme, saved chats, and room settings in browser storage stay with that browser.
+
+#### Enable Google Drive sync and server-side reel downloads
+
+Enable the Google Drive API and Google Picker API in one Google Cloud project. Create a **Web application** OAuth client and register the exact URL `https://your-web-origin/account/drive/callback` and the web origin. Configure the Picker API key for that website and the Google Picker iframe at `https://docs.google.com/*`. [Google OAuth web setup](https://developers.google.com/identity/protocols/oauth2/web-server) · [Picker API key setup](https://developers.google.com/workspace/drive/picker/guides/web-picker)
+
+Set `REELMIND_GOOGLE_CLIENT_ID`, `REELMIND_GOOGLE_CLIENT_SECRET`, `REELMIND_GOOGLE_PICKER_KEY`, and `REELMIND_GOOGLE_PROJECT_NUMBER` on the web service. Generate a Fernet key with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and store it as the private `REELMIND_DRIVE_TOKEN_KEY` environment variable. Keep the same key across deployments so existing Drive connections remain readable.
+
+With Drive configured, users connect from **Account** and pick up to two Saved JSON files. ReelMind checks their Drive versions periodically and downloads changed files only. Update the selected files in place. If an export process creates new files, users select those files again. Disconnecting stops sync and retains the reels already imported.
+
+Set `REELMIND_FETCH_PUBLIC_REELS=1` to let **Analyze reel** try downloading the saved Instagram URL on the server. The server uses no Instagram session cookies. If a reel cannot be downloaded from the host, the user can upload an MP4 they have permission to use. Saving or syncing a JSON export does not enqueue the entire library for video analysis.
+
+Before opening sign-up publicly, test confirmation email delivery, upload and duplicate import, retrieval and evidence isolation under two accounts, one real audio clip, and catalog persistence across a restart. Add a public privacy notice and an account/data deletion path before accepting general sign-ups. [Render persistent storage](https://render.com/docs/disks)
+
 **Curiosity.** is the home page. The bookshelf opens Archive, the monitor opens Observatory, and the desk opens Ideas. The bottom composer follows you and works within the current page. In Ideas, try `Save a note: …` or `Summarize my notes about AI agents`. Return to the room to switch sections. [Design notes](docs/DESIGN.md)
 
 The Observatory backend reads evidence from `data/processed/evidence/<shortcode>/analysis.json` and its companion frame by default. Set `REELMIND_ANALYSIS_DIR` when starting the server to point to a different private worker output folder, such as a mounted Colab `pilot-output` folder. The dashboard displays analysis when a worker has published it. A reel with no report is marked **Analysis needed**. Observatory prompt answers currently rank and show saved transcript and on-screen excerpts with sources and times.

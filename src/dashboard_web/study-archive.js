@@ -1,12 +1,12 @@
 import { mountLivingWindow } from "./living-window.js";
 import { setAskContext } from "./study-ask.js";
-import { action, api, el, filterBar, heading, link, number, original, page, query, readSession, reelRow, row, setBackHandler, status } from "./study-common.js";
+import { accountKey, action, api, el, filterBar, heading, link, number, original, page, query, readSession, reelRow, row, setBackHandler, status } from "./study-common.js";
 import { captureRetrieved } from "./study-prompt.js";
 
 function archiveTabs(active) {
   const nav = el("nav", "subnav");
   nav.setAttribute("aria-label", "Archive");
-  for (const [label, href] of [["Saved posts", "/archive"], ["Collections", "/archive/collections"]]) {
+  for (const [label, href] of [["All saved reels", "/archive?view=reels"], ["Collections", "/archive/collections"]]) {
     const item = link(label, href);
     if (label === active) item.setAttribute("aria-current", "page");
     nav.append(item);
@@ -136,15 +136,45 @@ const ARCHIVE_ROOM_SVG = `<svg class="archive-scene" viewBox="0 0 1000 465" aria
 <g id="window-lamp" transform="translate(242 145.5) scale(0.72)" stroke="#a48b65"><path d="M950 234v-64l-17-18" stroke-width="2.6"/><path d="M916 147q11-18 23 0l9 23h-41z" fill="#bba079"/><path id="window-lamp-beam" d="m907 170-24 65h80l-15-65z" fill="url(#beam)" stroke="none"/><ellipse id="archive-lamp-bulb" cx="928" cy="170" rx="20" ry="2.3" fill="#e5cda0"/><path d="M940 234h20" stroke-width="4" stroke-linecap="round"/></g></svg>`;
 
 export function archive() {
+  if (query.get("view") === "reels") {
+    const search = el("form", "inline-form");
+    search.setAttribute("role", "search");
+    const field = searchField("Find a saved reel", "Find a saved reel…");
+    field.className = "archive-search";
+    const find = action("Search", null, "btn primary");
+    find.type = "submit";
+    search.append(field, find);
+    const results = el("div");
+    const refresh = postPages(results, () => ({ query: field.value.trim() }), () => "all");
+    search.addEventListener("submit", (event) => {
+      event.preventDefault();
+      refresh();
+    });
+    field.addEventListener("search", () => {
+      if (!field.value) refresh();
+    });
+    setAskContext({
+      key: "archive-reels",
+      label: "All saved reels",
+      scope: "homepage",
+      placeholder: "Ask about your saved reels…",
+    });
+    page.append(heading("", "All saved reels"), archiveTabs("All saved reels"), search, results);
+    refresh();
+    return;
+  }
+
+  document.title = "Archive | ReelMind";
   const shell = el("div", "archive-shell");
   const intro = el("div", "archive-intro");
   intro.append(el("h1", "", "Archive."), el("p", "", "A room for what you keep."));
 
   const toolbar = el("div", "archive-toolbar");
-  const toolbarLabel = el("span", "muted", "Your collections");
+  const allReels = link("All saved reels", "/archive?view=reels", "btn primary archive-all-reels");
   const browseButton = el("button", "archive-text-btn", "Browse all collections →");
   browseButton.type = "button";
-  toolbar.append(toolbarLabel, browseButton);
+  toolbar.append(allReels, browseButton);
+  if (accountKey) toolbar.append(link("Import saved reels", "/account#upload-export", "back"));
 
   const roomSection = el("section");
   const roomBox = el("div", "archive-room");
@@ -174,7 +204,11 @@ export function archive() {
   mobileWindow.innerHTML = '<use href="#time-window"/>';
 
   const compact = el("div", "archive-compact", "Your archive · collections");
-  roomSection.append(roomBox, mobileWindow, compact);
+  const roomMessage = status("Loading collections…");
+  roomBox.hidden = true;
+  mobileWindow.hidden = true;
+  compact.hidden = true;
+  roomSection.append(roomMessage, roomBox, mobileWindow, compact);
 
   const listSection = el("section", "archive-list-panel");
   listSection.hidden = true;
@@ -190,9 +224,8 @@ export function archive() {
     listMessage.textContent = "Refreshing exports…";
     try {
       const result = await api("/api/import", {});
-      const data = await api("/api/collections");
-      allCollections = data.collections || [];
-      renderShelf();
+      allCollections = await collectionMetadata("all");
+      bindShelf();
       renderList();
       listMessage.textContent = `Exports refreshed (${number(result.new_posts || 0)} new).`;
     } catch (error) {
@@ -201,7 +234,8 @@ export function archive() {
       refreshBtn.disabled = false;
     }
   }, "quiet");
-  listControls.append(searchInput, refreshBtn);
+  listControls.append(searchInput, link("Manage collections", "/archive/collections", "back"),
+                      accountKey ? link("Import saved reels", "/account#upload-export", "back") : refreshBtn);
   listTop.append(listHeading, listControls);
 
   const listMessage = status();
@@ -322,6 +356,9 @@ export function archive() {
   }
 
   function bindShelf() {
+    const empty = !allCollections.length;
+    roomBox.hidden = mobileWindow.hidden = compact.hidden = empty;
+    roomMessage.textContent = empty ? "No collections yet. You can still browse all saved reels." : "";
     const sorted = [...allCollections]
       .filter((col) => (col.name || "").trim().length > 1)
       .sort((a, b) => (b.reel_count || 0) - (a.reel_count || 0));
@@ -371,6 +408,7 @@ export function archive() {
       bindShelf();
       if (mode === "list") renderList();
     } catch (error) {
+      roomMessage.textContent = error.message;
       listMessage.textContent = error.message;
     }
   }

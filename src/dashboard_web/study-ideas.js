@@ -1,6 +1,6 @@
 import { mountLivingWindow } from "./living-window.js";
 import { setAskContext } from "./study-ask.js";
-import { api, el, original, page, readSession } from "./study-common.js";
+import { api, el, original, page, readSession, storageKey } from "./study-common.js";
 
 const IDEAS_ROOM_SVG = `<svg class="desktop-ideas-art" viewBox="0 0 1000 465" fill="none" aria-hidden="true"><defs><linearGradient id="ideas-sky" x2="0" y2="1"><stop id="ideas-top" stop-color="#142025"/><stop id="ideas-bottom" offset="1" stop-color="#344238"/></linearGradient><radialGradient id="ideas-glow"><stop stop-color="#c2a174" stop-opacity=".16"/><stop offset="1" stop-color="#c2a174" stop-opacity="0"/></radialGradient><linearGradient id="ideas-wood" x2="0" y2="1"><stop stop-color="#68543e"/><stop offset="1" stop-color="#3b2d22"/></linearGradient></defs>
 <ellipse id="personal-glow" cx="555" cy="244" rx="390" ry="208" fill="url(#ideas-glow)"/><path d="M25 401H975M25 420H975M25 450H975M155 401l-45 64m270-64-18 64m280-64 18 64m165-64 45 64" stroke="#29251f"/><ellipse cx="516" cy="430" rx="350" ry="25" fill="#25271e" stroke="#3e3e2e"/><ellipse cx="516" cy="430" rx="326" ry="18" stroke="#4f503a" stroke-opacity=".6"/>
@@ -86,7 +86,7 @@ export function ideas() {
 
   let store = { journals: {}, notes: [], discoveries: [] };
   try {
-    const parsed = JSON.parse(localStorage.getItem("curiosity.house.v1") || "null");
+    const parsed = JSON.parse(localStorage.getItem(storageKey("curiosity.house.v1")) || "null");
     if (parsed && parsed.journals && Array.isArray(parsed.notes) && Array.isArray(parsed.discoveries)) {
       store = parsed;
     }
@@ -95,7 +95,7 @@ export function ideas() {
   }
   const persist = () => {
     try {
-      localStorage.setItem("curiosity.house.v1", JSON.stringify(store));
+      localStorage.setItem(storageKey("curiosity.house.v1"), JSON.stringify(store));
       return "Saved in this browser.";
     } catch {
       return "Saved for this session; browser storage unavailable.";

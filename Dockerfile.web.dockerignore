@@ -1,0 +1,12 @@
+*
+!requirements-web.txt
+!src/
+src/*
+!src/*.py
+!src/ask_blueprint.json
+!src/dashboard_web/
+src/dashboard_web/*
+!src/dashboard_web/*.html
+!src/dashboard_web/*.css
+!src/dashboard_web/*.js
+!src/dashboard_web/*.svg

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="reelmind-account" content="{{account}}">
+  <title>Account | ReelMind</title>
+  <link rel="stylesheet" href="/assets/curiosity.css">
+  <script src="/assets/account.js" type="module"></script>
+</head>
+<body>
+  <main class="inner account-page">
+    <h1>ReelMind</h1>
+    <p class="notice" role="status">{{message}}</p>
+    <section {{signed_out}}>
+      <h2>Sign in or create an account</h2>
+      <form action="/account/sign-in" method="post" class="account-form">
+        <label>Email <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+        <label>Password <input type="password" name="password" autocomplete="current-password" maxlength="256" required></label>
+        <div class="list-tools">
+          <button class="btn primary" type="submit">Sign in</button>
+          <button class="btn" type="submit" formaction="/account/sign-up" {{signup}}>Create account</button>
+        </div>
+      </form>
+    </section>
+    <section {{signed_in}}>
+      <p><a class="back" href="/">Open Curiosity →</a></p>
+      <h2>Import saved reels</h2>
+      <form id="upload-export" class="account-form">
+        <label>Instagram Saved JSON <input type="file" accept=".json,application/json" required></label>
+        <button class="btn primary" type="submit">Import file</button>
+        <p class="notice" role="status"></p>
+      </form>
+      <section id="drive-connection" {{drive}}>
+        <h2>Google Drive</h2>
+        <p class="notice" role="status"></p>
+        <div class="list-tools">
+          <button class="btn primary" type="button" id="drive-connect">Connect Google Drive</button>
+          <a class="back" href="/account/drive" id="drive-select" hidden>Choose exports</a>
+          <button class="btn" type="button" id="drive-sync" hidden>Sync now</button>
+          <button class="btn" type="button" id="drive-disconnect" hidden>Disconnect</button>
+        </div>
+      </section>
+      <form action="/account/sign-out" method="post">
+        <button class="btn" type="submit">Sign out</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import { setAskContext } from "./study-ask.js";
-import { action, api, el, heading, initBackButton, link, original, page, query, readSession, row, status, writeSession } from "./study-common.js";
-import { captureRetrieved } from "./study-prompt.js";
+import { action, api, el, heading, initBackButton, link, original, page, query, readSession, row, status, storageKey, writeSession } from "./study-common.js";
+import { captureRetrieved, savedReelSearch } from "./study-prompt.js";
 
 async function searchProgress() {
   document.title = "Searching the archive | ReelMind";
@@ -23,17 +23,19 @@ async function searchProgress() {
 
   if (!pending?.prompt?.trim()) {
     indicator.hidden = true;
-    title.textContent = "Start an inquiry in Curiosity.";
+    title.textContent = "Find a saved reel.";
+    notice.after(savedReelSearch());
     cancel.textContent = "Return to Curiosity";
     return;
   }
-  sessionStorage.removeItem("reelmind.pending-inquiry");
+  sessionStorage.removeItem(storageKey("reelmind.pending-inquiry"));
   const controller = new AbortController();
   cancel.addEventListener("click", () => controller.abort());
   window.addEventListener("pagehide", () => controller.abort(), { once: true });
-  initBackButton();
-try {
+  let receivedAnswer = false;
+  try {
     const answer = await api("/api/ask", { prompt: pending.prompt, context: pending.context }, controller.signal);
+    receivedAnswer = true;
     if (answer.kind === "posts") {
       captureRetrieved(answer.items);
       writeSession("reelmind.observatory-query", {
@@ -61,6 +63,9 @@ try {
     indicator.hidden = true;
     title.textContent = "Could not complete the inquiry.";
     notice.textContent = error.message;
+    if (!receivedAnswer) {
+      notice.after(savedReelSearch({ ...pending, buttonLabel: "Try again" }));
+    }
     cancel.textContent = "Return to Curiosity";
   }
 }
@@ -97,11 +102,15 @@ async function searchResult() {
     suggestion: result?.context ? "Build a learning roadmap from these reels" : "What did I save about AI agents?",
   });
   if (!result) {
-    page.append(heading("", "Search.", "Start from Curiosity or open Ask Me to explore your archive."));
+    page.append(heading("", "Search."), savedReelSearch());
     return;
   }
   const { answer, prompt } = result;
   page.append(heading("", answer.title, prompt), el("p", "excerpt", answer.summary));
+  if (answer.kind === "posts" && !answer.items.length) {
+    page.append(savedReelSearch({ prompt, context: answer.filters || result.context }));
+    return;
+  }
   const sources = [];
   if (answer.kind === "posts" && answer.items.length) {
     page.append(el("h2", "section-title", "Source evidence."));

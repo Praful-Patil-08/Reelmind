@@ -34,6 +34,8 @@ STATIC = {
     )},
     "/assets/curiosity.css": ("curiosity.css", "text/css; charset=utf-8"),
     "/assets/curiosity.js": ("curiosity.js", "text/javascript; charset=utf-8"),
+    "/assets/account.js": ("account.js", "text/javascript; charset=utf-8"),
+    "/assets/drive-picker.js": ("drive-picker.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8") for name in (
         "study-pages", "study-common", "study-archive", "study-evidence", "study-ideas", "study-prompt", "study-ask", "living-window",
     )},
@@ -122,22 +124,25 @@ def date_filters(prompt, today):
 
 class Dashboard:
     def __init__(self, catalog, raw, *, collections_path=None, exports_dir=None, evidence_dir=None,
-                 cookies_path=None):
+                 cookies_path=None, uploaded_media_dir=None, analysis_pool=None, transcriber=None,
+                 fetch_public_reels=False):
         self.catalog = catalog
         self.raw = raw
         self.collections_path = collections_path
         self.exports_dir = exports_dir
         self.cookies_path = cookies_path
         folder = os.environ.get("REELMIND_MEDIA_DIR")
-        self.media_dir = Path(folder).expanduser().resolve() if folder else None
+        self.uploaded_media_dir = uploaded_media_dir
+        self.fetch_public_reels = fetch_public_reels
+        self.media_dir = uploaded_media_dir or (Path(folder).expanduser().resolve() if folder else None)
         self.evidence = EvidenceLibrary(evidence_dir or catalog.root.parent / "evidence")
         self.import_problem = None
         self._collections_revision = None
         self._daily_export_files = 0
         self._next_daily_check = 0
         self._import_lock = Lock()
-        self._analysis_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reelmind-analyze")
-        self._transcriber = WhisperTranscriber(os.environ.get("REELMIND_WHISPER_MODEL", "base").strip() or "base")
+        self._analysis_pool = analysis_pool or ThreadPoolExecutor(max_workers=1, thread_name_prefix="reelmind-analyze")
+        self._transcriber = transcriber or WhisperTranscriber(os.environ.get("REELMIND_WHISPER_MODEL", "base").strip() or "base")
         with catalog.connect(create=True):
             pass
 
@@ -187,11 +192,15 @@ class Dashboard:
         options = {}
         if self.media_dir:
             clip = self.media_dir / f"{reel_id}.mp4"
-            if not REEL_ID.fullmatch(reel_id) or clip.is_symlink() or not clip.is_file():
+            if REEL_ID.fullmatch(reel_id) and clip.is_file() and not clip.is_symlink():
+                options["local_file"] = clip
+            elif not self.fetch_public_reels:
                 raise FileNotFoundError("Missing local clip")
-            options["local_file"] = clip
+        if self.fetch_public_reels and not options:
+            options["max_download_bytes"] = 50 * 1024 * 1024
         result = extract_one(self.catalog, self.known_reel(reel_id), evidence_dir=self.evidence.root,
-                             transcriber=self._transcriber, cookies=None if options else self._resolve_cookies(),
+                             transcriber=self._transcriber,
+                             cookies=None if options or self.uploaded_media_dir is not None else self._resolve_cookies(),
                              on_stage=on_stage, **options)
         if result and "timings_ms" in result:
             with self._metrics_lock:
@@ -217,11 +226,20 @@ class Dashboard:
         current = self.analysis_status(reel_id)
         if current is None or current["status"] in {"completed", "running"}:
             return current
+        if not self.has_analysis_source(reel_id):
+            raise CatalogError("Upload an MP4 for this reel before starting analysis.")
         if current["status"] == "paused":
             self.jobs.control([reel_id], "resume")
             self.jobs.control([reel_id], "prioritize")
             return self.jobs.status(reel_id)
         return self.jobs.enqueue(reel_id, priority)
+
+    def has_analysis_source(self, reel_id):
+        return self.uploaded_media_dir is None or self.fetch_public_reels or self.has_uploaded_clip(reel_id)
+
+    def has_uploaded_clip(self, reel_id):
+        clip = self.uploaded_media_dir / f"{reel_id}.mp4"
+        return clip.is_file() and not clip.is_symlink()
 
     def analyze_batch(self, ids, *, start=False, action="status"):
         if not isinstance(ids, list) or not 1 <= len(ids) <= 240 or any(
@@ -252,7 +270,7 @@ class Dashboard:
                 active += 1
             elif self.evidence.ready(rid):
                 ready += 1
-            elif start:
+            elif start and self.has_analysis_source(rid):
                 waiting.append((len((caption or "").strip()) >= 80, rid))
             elif state == "failed":
                 failed += 1
@@ -263,7 +281,8 @@ class Dashboard:
 
     def enrich(self, query):
         page = recall(self.catalog, query, evidence=self.evidence, limit=12)
-        candidates = [item for item in page["items"] if item["needs_analysis"] and item["vote"] >= 0]
+        candidates = [item for item in page["items"] if item["needs_analysis"] and item["vote"] >= 0
+                      and self.has_analysis_source(item["reel_id"])]
         return {"jobs": [self.start_analysis(item["reel_id"], priority=0) for item in candidates[:8]]}
 
     def import_exports(self, *, only_if_changed=False):
@@ -548,7 +567,7 @@ class Dashboard:
             if is_batch_order:
                 batch = self.analyze_batch(reel_ids[:240], start=True)
                 return {"mode": "batch_analysis", "reel_ids": reel_ids[:240], **batch}
-        if not gemini_api_key():
+        if self.uploaded_media_dir is not None or not gemini_api_key():
             if scope == "homepage":
                 result = self.ask(prompt, context=data.get("filters"))
             else:
@@ -575,18 +594,25 @@ class Dashboard:
             return {"mode": "fallback", "model_unavailable": True, "result": result}
 
 
-def make_handler(dashboard, *, extra_hosts=None):
+def make_handler(local_dashboard=None, *, extra_hosts=None, hosted=None):
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            if hosted is not None:
+                self.connection.settimeout(20)
+
         def log_message(self, _format, *args):
             pass  # Requests can contain private search terms.
 
-        def send_data(self, status, payload, content_type):
+        def send_data(self, status, payload, content_type, *, headers=(), content_policy=CONTENT_POLICY):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", CONTENT_POLICY)
+            self.send_header("Content-Security-Policy", content_policy)
             self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in headers:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(payload)
 
@@ -597,11 +623,38 @@ def make_handler(dashboard, *, extra_hosts=None):
             port = self.server.server_port
             hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *(f"{h}:{port}" for h in (extra_hosts or ()))}
             origin = self.headers.get("Origin")
-            if self.headers.get("Host") not in hosts or (origin and origin not in {f"http://{host}" for host in hosts}):
+            if hosted is not None:
+                if not hosted.accepts(self.headers.get("Host"), origin, post):
+                    self.send_json({"error": "Open ReelMind from its public web address."}, 403)
+                    return
+            elif self.headers.get("Host") not in hosts or (origin and origin not in {f"http://{host}" for host in hosts}):
                 self.send_json({"error": "Open ReelMind from the local address printed in the terminal."}, 403)
                 return
             try:
                 path = urlsplit(self.path)
+                account = None
+                if hosted is not None:
+                    if hosted.public_route(self, path.path, post):
+                        return
+                    if hosted.drive_route(self, path, post):
+                        return
+                    if not path.path.startswith("/assets/"):
+                        account = hosted.require_account(self, path, post)
+                        if account is None:
+                            return
+                        if post and path.path in {"/api/import", "/api/media"}:
+                            with hosted.upload_slot() as acquired:
+                                if not acquired:
+                                    self.send_json({"error": "Uploads are busy. Try again shortly."}, 503)
+                                elif path.path == "/api/import":
+                                    self.send_json(hosted.import_attachment(self, account))
+                                else:
+                                    reel_id = parse_qs(path.query).get("reel_id", [""])[0]
+                                    self.send_json(hosted.upload_clip(self, account, reel_id), 201)
+                            return
+                if not post and path.path == "/healthz":
+                    self.send_json({"status": "ok"})
+                    return
                 if not post and path.path == "/recall":
                     self.send_response(302)
                     self.send_header("Location", "/")
@@ -610,7 +663,14 @@ def make_handler(dashboard, *, extra_hosts=None):
                     return
                 if not post and path.path in STATIC:
                     file, mime = STATIC[path.path]
-                    self.send_data(200, (ASSETS / file).read_bytes(), mime)
+                    payload = (ASSETS / file).read_bytes()
+                    if account and mime.startswith("text/html"):
+                        payload = hosted.account_markup(payload, account)
+                    self.send_data(200, payload, mime)
+                    return
+                dashboard = hosted.dashboard_for(account) if hosted is not None and account else local_dashboard
+                if dashboard is None:
+                    self.send_json({"error": "That dashboard action could not be found."}, 404)
                     return
                 if post:
                     length = int(self.headers.get("Content-Length", "0"))
@@ -693,11 +753,17 @@ def make_handler(dashboard, *, extra_hosts=None):
                         if reel is None:
                             self.send_json({"error": "This reel is not in the saved catalog."}, 404)
                         elif path.path == "/api/evidence":
+                            analysis = dashboard.analysis_status(reel["reel_id"])
                             report = dashboard.evidence.report(reel["reel_id"])
                             if report.get("frame"):
-                                report["frame"] = {"at_s": report["frame"]["at_s"],
-                                                   "url": "/api/evidence/frame?reel_id=" + reel["reel_id"]}
-                            report["analysis"] = dashboard.analysis_status(reel["reel_id"])
+                                url = "/api/evidence/frame?reel_id=" + reel["reel_id"]
+                                if account:
+                                    url += "&account=" + hosted.account_key(account)
+                                report["frame"] = {"at_s": report["frame"]["at_s"], "url": url}
+                            if account:
+                                report["media_uploaded"] = dashboard.has_uploaded_clip(reel["reel_id"])
+                                report["can_download"] = dashboard.fetch_public_reels
+                            report["analysis"] = analysis
                             self.send_json(report)
                         else:
                             frame = dashboard.evidence.frame(reel["reel_id"])

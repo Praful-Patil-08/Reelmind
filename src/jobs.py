@@ -153,6 +153,7 @@ class Jobs:
                     "Instagram did not expose a downloadable video",
                     "Instagram did not return a downloadable video",
                     "The downloaded file is not a readable video",
+                    "The reel exceeded the server download limit",
                     "ffmpeg is required",
                     "The media operation timed out",
                 ):

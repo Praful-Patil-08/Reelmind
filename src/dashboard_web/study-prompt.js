@@ -1,10 +1,39 @@
-import { $, api, readSession, writeSession } from "./study-common.js";
+import { $, action, api, el, readSession, status, writeSession } from "./study-common.js";
 
 export function beginInquiry(prompt, context) {
   if (!writeSession("reelmind.pending-inquiry", { prompt, context })) {
     throw new Error("This browser could not start the search.");
   }
-  location.assign("/search/progress");
+  if (location.pathname === "/search/progress") location.replace("/search/progress");
+  else location.assign("/search/progress");
+}
+
+export function savedReelSearch({ prompt = "", context, buttonLabel = "Search" } = {}) {
+  const form = el("form", "saved-reel-search");
+  form.setAttribute("role", "search");
+  const label = el("label", "", "Search saved reels");
+  const field = el("input");
+  field.type = "search";
+  field.required = true;
+  field.maxLength = 512;
+  field.value = prompt;
+  label.append(field);
+  const submit = action(buttonLabel, null, "btn primary");
+  submit.type = "submit";
+  const notice = status();
+  form.append(label, submit, notice);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = field.value.trim();
+    if (!value || submit.disabled) return;
+    try {
+      beginInquiry(value, context);
+      submit.disabled = true;
+    } catch (error) {
+      notice.textContent = error.message;
+    }
+  });
+  return form;
 }
 
 export function captureRetrieved(items, append = false) {

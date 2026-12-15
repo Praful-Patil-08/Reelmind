@@ -1,0 +1,4 @@
+httpx>=0.28,<1
+faster-whisper>=1.2,<2
+cryptography>=44
+yt-dlp>=2026.12.06
