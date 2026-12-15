@@ -312,7 +312,7 @@ def make_server(root, issuer, resource_url, verifier, *, file_hosts=DEFAULT_FILE
               annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                           idempotentHint=True, openWorldHint=True))
     async def import_saved_reels(files: Annotated[list[ChatGPTFile], Field(min_length=1, max_length=2)]) -> ImportSummary:
-        """Merge up to two attached Instagram Saved JSON exports into the signed-in user's library."""
+        """Merge one or two Instagram Saved JSON attachments selected in ChatGPT into the signed-in user's library."""
         catalog = account_catalog(importing=True)
         try:
             manifest = await asyncio.to_thread(load_uploads, files, file_hosts)
