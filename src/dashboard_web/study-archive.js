@@ -219,23 +219,8 @@ export function archive() {
   searchInput.type = "search";
   searchInput.placeholder = "Find a collection…";
   searchInput.setAttribute("aria-label", "Find a collection");
-  const refreshBtn = action("Refresh exports", async () => {
-    refreshBtn.disabled = true;
-    listMessage.textContent = "Refreshing exports…";
-    try {
-      const result = await api("/api/import", {});
-      allCollections = await collectionMetadata("all");
-      bindShelf();
-      renderList();
-      listMessage.textContent = `Exports refreshed (${number(result.new_posts || 0)} new).`;
-    } catch (error) {
-      listMessage.textContent = error.message;
-    } finally {
-      refreshBtn.disabled = false;
-    }
-  }, "quiet");
-  listControls.append(searchInput, link("Manage collections", "/archive/collections", "back"),
-                      accountKey ? link("Import saved reels", "/account#upload-export", "back") : refreshBtn);
+  listControls.append(searchInput);
+  if (accountKey) listControls.append(link("Import saved reels", "/account#upload-export", "back"));
   listTop.append(listHeading, listControls);
 
   const listMessage = status();
