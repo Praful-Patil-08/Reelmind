@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
@@ -568,6 +569,7 @@ class Dashboard:
                 batch = self.analyze_batch(reel_ids[:240], start=True)
                 return {"mode": "batch_analysis", "reel_ids": reel_ids[:240], **batch}
         if not gemini_api_key():
+            print("[reelmind] agent fallback: GEMINI_API_KEY is not configured.", file=sys.stderr, flush=True)
             if scope == "homepage":
                 result = self.ask(prompt, context=data.get("filters"))
             else:
@@ -581,7 +583,8 @@ class Dashboard:
                 history=data.get("history") if isinstance(data.get("history"), list) else None,
                 grounded=True,
             )
-        except (AgentError, ValueError, TypeError, AttributeError, OverflowError):
+        except (AgentError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+            print(f"[reelmind] agent fallback ({type(exc).__name__}): {exc}", file=sys.stderr, flush=True)
             if scope in {"homepage", "archive"}:
                 filters.pop("query", None)
                 if collection_id:

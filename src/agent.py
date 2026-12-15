@@ -178,12 +178,13 @@ def _read_dotenv_key(name="GEMINI_API_KEY"):
 def gemini_api_key(explicit=None):
     if explicit is not None:
         return explicit.strip() or None
-    if "GEMINI_API_KEY" in os.environ and not os.environ["GEMINI_API_KEY"].strip():
+    if "GEMINI_API_KEY" in os.environ and not os.environ["GEMINI_API_KEY"].strip().strip('"').strip("'"):
         return None
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         val = os.environ[name] if name in os.environ else _read_dotenv_key(name)
-        if val.strip():
-            return val.strip()
+        cleaned = val.strip().strip('"').strip("'")
+        if cleaned:
+            return cleaned
     return None
 
 
